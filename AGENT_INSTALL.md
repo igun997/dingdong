@@ -124,6 +124,13 @@ curl -s -o /dev/null -w '%{http_code}\n' -H 'X-GitHub-Event: push' -H "X-Hub-Sig
 The island pill should appear at the top-center of the screen and expand. Ask the user to confirm
 they see it. Then clear the test event: `curl -s -X POST http://127.0.0.1:7878/api/read`.
 
+**Island options (ask once, then apply):** between notifications the island either shows a small rocket pet on
+the desktop or hides in the tray. Ask which the user prefers (default: pet) and whether the pet should fly to
+where notifications appear. Apply with `dingdong-island set standby pet|tray`, `dingdong-island set fly on|off`,
+`dingdong-island set sound on|off` (`dingdong-island status` shows them; a running island applies changes within
+two seconds). Tell the user: resting the pointer on a notification dismisses it (it stays unread in the tray menu),
+the pet can be dragged anywhere, and the same switches are in the tray menu. On Wayland the pet cannot fly.
+
 ## 5. MCP server for agents
 
 Register `dingdong-mcp` (stdio) with the agent CLIs that exist here, asking first:

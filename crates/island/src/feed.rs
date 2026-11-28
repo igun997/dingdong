@@ -10,11 +10,14 @@ use anyhow::{Result, anyhow};
 use async_channel::{Receiver, Sender};
 use dingdong_core::Event;
 
+/// Events kept for the tray menu.
+pub const RECENT: usize = 10;
+
 pub enum Msg {
-    /// Unread count and newest unread event after (re)connect.
+    /// After (re)connect: the unread count and the newest events (read or not), newest first.
     Sync {
         unread: usize,
-        latest: Option<Event>,
+        recent: Vec<Event>,
     },
     New(Event),
 }
@@ -46,10 +49,15 @@ fn session(api: &str, tx: &Sender<Msg>) -> Result<()> {
 
     let mut resp = ureq::get(format!("http://{api}/api/events?unread=true&limit=500")).call()?;
     let unread: Vec<Event> = serde_json::from_str(&resp.body_mut().read_to_string()?)?;
-    let mut seen = unread.first().map_or(0, |e| e.id);
+    let mut resp = ureq::get(format!("http://{api}/api/events?limit={RECENT}")).call()?;
+    let recent: Vec<Event> = serde_json::from_str(&resp.body_mut().read_to_string()?)?;
+    let mut seen = recent
+        .first()
+        .map_or(0, |e| e.id)
+        .max(unread.first().map_or(0, |e| e.id));
     tx.send_blocking(Msg::Sync {
         unread: unread.len(),
-        latest: unread.into_iter().next(),
+        recent,
     })
     .map_err(|_| anyhow!("ui closed"))?;
 

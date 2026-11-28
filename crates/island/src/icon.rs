@@ -51,24 +51,48 @@ impl Icons {
         (s.op - FADE_FRAMES).max(s.ip)
     }
 
-    /// The bell's badge and ripples take the source's color; build results keep green/red.
-    pub fn ops(&self, o: Outcome, source: Source, frame: f32) -> Vec<DrawOp> {
-        let mut ov = Overrides {
+    fn accent(source: Source) -> [f32; 4] {
+        let c = match source {
+            Source::Github => 0xA371F7,
+            Source::Gitlab => 0xFC6D26,
+            Source::Jira => 0x2684FF,
+        };
+        let ch = |shift: u32| ((c >> shift) & 0xFF) as f32 / 255.0;
+        [ch(16), ch(8), ch(0), 1.0]
+    }
+
+    fn studio_overrides() -> Overrides {
+        Overrides {
             // the studio background; the pill is already black
             hide_layers: vec!["background".into()],
             ..Default::default()
-        };
+        }
+    }
+
+    /// The bell's badge and ripples take the source's color; build results keep green/red.
+    pub fn ops(&self, o: Outcome, source: Source, frame: f32) -> Vec<DrawOp> {
+        let mut ov = Self::studio_overrides();
         if o == Outcome::Info {
-            let c = match source {
-                Source::Github => 0xA371F7,
-                Source::Gitlab => 0xFC6D26,
-                Source::Jira => 0x2684FF,
-            };
-            let ch = |shift: u32| ((c >> shift) & 0xFF) as f32 / 255.0;
-            ov.slots
-                .insert("accent".into(), [ch(16), ch(8), ch(0), 1.0]);
+            ov.slots.insert("accent".into(), Self::accent(source));
         }
         self.scene(o).render(frame, &ov)
+    }
+
+    /// The resting bell for the tray: with a source-colored badge when there is something unread.
+    pub fn tray_ops(&self, badge: Option<Source>) -> Vec<DrawOp> {
+        let mut ov = Self::studio_overrides();
+        // light gray reads on dark panels; the badge's black ring is the `bgColor` slot
+        ov.slots.insert("iconColor".into(), [0.93, 0.93, 0.96, 1.0]);
+        match badge {
+            Some(s) => {
+                ov.slots.insert("accent".into(), Self::accent(s));
+            }
+            None => {
+                ov.slots.insert("accent".into(), [0.0; 4]);
+                ov.slots.insert("bgColor".into(), [0.0; 4]);
+            }
+        }
+        self.bell.render(self.hold_frame(Outcome::Info), &ov)
     }
 }
 

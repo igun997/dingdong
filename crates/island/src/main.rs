@@ -1,17 +1,70 @@
 mod feed;
 mod icon;
 mod island;
+mod pet;
 mod placement;
+mod raster;
+mod settings;
+mod sound;
 mod spring;
+mod tray;
 
 use gpui::{
     App, AppContext, Application, Bounds, WindowBackgroundAppearance, WindowBounds,
     WindowDecorations, WindowKind, WindowOptions, px, size,
 };
 
-const TOP_MARGIN: f32 = 8.0;
+const USAGE: &str = "dingdong-island            run the island
+dingdong-island status     show the settings
+dingdong-island set standby pet|tray   rocket pet on the desktop, or hide in the tray
+dingdong-island set fly on|off         pet flies to where notifications appear
+dingdong-island set sound on|off       notification sounds
+(a running island picks the change up within two seconds)";
+
+/// Tiny settings CLI, so the island is controllable on desktops without a usable tray.
+/// `Some(exit code)` when the arguments were a command.
+fn cli(args: &[String]) -> Option<i32> {
+    use settings::{Settings, Standby};
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut s = Settings::load();
+    match a.as_slice() {
+        [] => return None,
+        ["status"] => {
+            println!(
+                "standby: {}\nfly: {}\nsound: {}",
+                if s.standby == Standby::Pet {
+                    "pet"
+                } else {
+                    "tray"
+                },
+                if s.fly { "on" } else { "off" },
+                if s.muted { "off" } else { "on" }
+            );
+            return Some(0);
+        }
+        ["set", "standby", v @ ("pet" | "tray")] => {
+            s.standby = if *v == "pet" {
+                Standby::Pet
+            } else {
+                Standby::Tray
+            }
+        }
+        ["set", "fly", v @ ("on" | "off")] => s.fly = *v == "on",
+        ["set", "sound", v @ ("on" | "off")] => s.muted = *v == "off",
+        _ => {
+            eprintln!("{USAGE}");
+            return Some(2);
+        }
+    }
+    s.save();
+    println!("ok");
+    Some(0)
+}
 
 fn main() {
+    if let Some(code) = cli(&std::env::args().skip(1).collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     let api = std::env::var("DINGDONG_API_ADDR")
         .unwrap_or_else(|_| dingdong_core::DEFAULT_API_ADDR.into());
 
@@ -19,7 +72,7 @@ fn main() {
         // The window is a fixed transparent canvas; the pill animates inside it.
         let mut bounds = Bounds::centered(None, size(px(island::WIN_W), px(island::WIN_H)), cx);
         if let Some(d) = cx.primary_display() {
-            bounds.origin.y = d.bounds().origin.y + px(TOP_MARGIN);
+            bounds.origin.y = d.bounds().origin.y + px(island::TOP_MARGIN);
         }
 
         let handle = cx
@@ -39,18 +92,20 @@ fn main() {
                     app_id: Some("dingdong-island".into()),
                     ..Default::default()
                 },
-                |_, cx| cx.new(|cx| island::Island::new(api, cx)),
+                move |window, cx| {
+                    let s = window.scale_factor();
+                    let placer = placement::Placer::start(
+                        "dingdong-island",
+                        (f32::from(bounds.origin.x) * s) as i32,
+                        (f32::from(bounds.origin.y) * s) as i32,
+                    );
+                    cx.new(|cx| island::Island::new(api, placer, cx))
+                },
             )
             .expect("open island window");
+        let _ = handle.update(cx, |island, _, cx| island.start(cx));
 
-        let scale = handle
-            .update(cx, |_, window, _| window.scale_factor())
-            .unwrap_or(1.0);
-        placement::pin_top(
-            (f32::from(bounds.origin.x) * scale) as i32,
-            (f32::from(bounds.origin.y) * scale) as i32,
-        );
-
+        // Closing the island window ends the app; the pet window is only a satellite.
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit();

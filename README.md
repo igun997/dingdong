@@ -88,16 +88,44 @@ claude mcp add dingdong -- dingdong-mcp     # or any MCP client: command `dingdo
 
 ## Island behaviour
 
-- Idle pill appears only while there are unread events (colored dot + count).
-- A new event springs the pill open into a card; it collapses after 6 s.
-- Hover keeps it open; click opens the event URL, marks it read and collapses.
-- Motion is a damped spring integrated per frame (`crates/island/src/spring.rs`), so interrupted
-  transitions keep their velocity. Frames are requested only while a spring is moving; at rest the
-  app renders nothing.
+Between notifications there is nothing in the way: the island is **standing by**, either as a small
+rocket pet on the desktop or hidden in the tray (your choice, below).
+
+- A new event springs the island open into a card with the Lottie icon (bell / check / X), plays a
+  sound (a bell "ding-dong", a rising chime for passing CI, two falling tones for failing CI), and
+  collapses after 6 s.
+- **Resting the pointer on a notification dismisses it** (after 0.3 s). It stays unread: the tray
+  menu lists the last 10 events (click one: open it and mark it read), and the pet wears a red dot.
+  Click a card to open its URL and mark it read.
+- **Pet mode** (default): a pixel rocket idles at the bottom-right. Drag it anywhere (the spot is
+  remembered); click it to show the latest event. When an event arrives the rocket **flies to where the
+  island appears**, the card pops open next to it, and when the card goes away the rocket flies home.
+- **Tray mode**: no pet, only the tray icon (a bell, with a source-colored badge while something is
+  unread). Left click shows the latest event, middle click marks everything read.
+- While nothing is shown, the island window is click-through, so it never blocks what is under it.
+- Frames are requested only while something moves; at rest the app renders nothing.
+
+Settings (`~/.config/dingdong/island.json`) are in the tray menu, or from a terminal (a running
+island applies them within two seconds):
+
+```sh
+dingdong-island set standby pet|tray     # rocket pet on the desktop, or hide in the tray
+dingdong-island set fly on|off           # pet flies to the notification (off: card just appears)
+dingdong-island set sound on|off
+dingdong-island status
+```
+
+The tray menu also has "Show latest", "Mark all read" and "Quit". Sounds are synthesized into
+`~/.cache/dingdong/` and played with `paplay` / `pw-play` / `aplay` (`DINGDONG_SOUND=0` disables).
+`DINGDONG_TRAY=0` disables the tray; with no tray host and `standby tray`, a small idle pill is kept.
+
+The pet's art is hand-drawn pixel art: `assets/pet/gen_pet.py` writes the atlas
+(`crates/island/assets/pet.png`, 16 headings x 4 flame states) the island embeds.
 
 Known limitations (GPUI 0.2.2): there is no layer-shell/always-on-top API, so on X11 the island
-is a notification-type window and on Wayland a plain top-center window; the transparent canvas
-around the pill (440×96) still receives pointer input.
+and the pet are notification-type windows and on Wayland plain windows that cannot be placed (the
+pet cannot fly there). The tray icon uses the StatusNotifierItem protocol (XFCE/Cinnamon via
+xapp, KDE, GNOME with the AppIndicator extension).
 
 ## Animation assets
 
