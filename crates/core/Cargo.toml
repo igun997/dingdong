@@ -1,0 +1,18 @@
+[package]
+name = "dingdong-core"
+description = "Event model, webhook normalizers and SQLite store shared by dingdong components"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+rusqlite = { version = "0.43", features = ["bundled"] }
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
+subtle = "2"
+dirs = "6"

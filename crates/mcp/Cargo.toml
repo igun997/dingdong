@@ -1,0 +1,13 @@
+[package]
+name = "dingdong-mcp"
+description = "Local MCP (stdio) server exposing dingdong events to AI agents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+dingdong-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
