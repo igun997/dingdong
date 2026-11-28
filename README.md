@@ -1,0 +1,84 @@
+# dingdong
+
+A dynamic-island style notification pill for your desktop. It captures GitHub, GitLab and Jira
+events and shows them in a small animated island at the top of the screen. A local MCP server
+lets AI agents read the same events.
+
+Linux first. Windows and macOS are planned (GPUI supports both; the daemon and MCP crates are
+already portable).
+
+```
+GitHub / GitLab / Jira ──webhook──▶ dingdongd ──SSE──▶ dingdong-island (GPUI)
+                                       │
+                                     SQLite ◀── dingdong-mcp (stdio, for agents)
+```
+
+| crate | binary | role |
+| --- | --- | --- |
+| `crates/core` | – | event model, provider normalizers, HMAC/token verification, SQLite store |
+| `crates/daemon` | `dingdongd` | webhook receiver, event store, read API + SSE stream |
+| `crates/mcp` | `dingdong-mcp` | MCP server over stdio: `list_events`, `unread_summary`, `mark_read` |
+| `crates/island` | `dingdong-island` | the pill, built on [GPUI](https://gpui.rs) |
+
+## Running
+
+```sh
+export DINGDONG_GITHUB_SECRET=...   # GitHub webhook secret (X-Hub-Signature-256)
+export DINGDONG_GITLAB_TOKEN=...    # GitLab secret token (X-Gitlab-Token)
+export DINGDONG_JIRA_SECRET=...     # Jira webhook secret (X-Hub-Signature)
+dingdongd &
+dingdong-island
+```
+
+A provider whose secret is not set rejects every delivery (503); nothing is accepted unsigned.
+
+| env | default | meaning |
+| --- | --- | --- |
+| `DINGDONG_HOOK_ADDR` | `127.0.0.1:7879` | webhook listener (`/hook/{github,gitlab,jira}`) |
+| `DINGDONG_API_ADDR` | `127.0.0.1:7878` | read API (`/api/events`, `/api/read`, `/api/stream`, `/healthz`) |
+| `DINGDONG_DB` | `$XDG_DATA_HOME/dingdong/events.db` | SQLite file, shared with the MCP server |
+| `DINGDONG_LOG` | `info` | tracing filter |
+
+The two listeners are separate on purpose: expose only the hook port through your tunnel
+(cloudflared, smee, tailscale funnel, reverse proxy). The read API is unauthenticated and must
+stay on loopback.
+
+### MCP
+
+```sh
+claude mcp add dingdong -- dingdong-mcp     # or any MCP client: command `dingdong-mcp`
+```
+
+### Webhook setup
+
+- **GitHub**: repo/org → Settings → Webhooks → `https://<tunnel>/hook/github`, content type
+  `application/json`, secret = `DINGDONG_GITHUB_SECRET`.
+- **GitLab**: project → Settings → Webhooks → `https://<tunnel>/hook/gitlab`, secret token =
+  `DINGDONG_GITLAB_TOKEN`.
+- **Jira Cloud**: System → WebHooks → `https://<tunnel>/hook/jira`, secret = `DINGDONG_JIRA_SECRET`.
+
+## Island behaviour
+
+- Idle pill appears only while there are unread events (colored dot + count).
+- A new event springs the pill open into a card; it collapses after 6 s.
+- Hover keeps it open; click opens the event URL, marks it read and collapses.
+- Motion is a damped spring integrated per frame (`crates/island/src/spring.rs`), so interrupted
+  transitions keep their velocity. Frames are requested only while a spring is moving; at rest the
+  app renders nothing.
+
+Known limitations (GPUI 0.2.2): there is no layer-shell/always-on-top API, so on X11 the island
+is a notification-type window and on Wayland a plain top-center window; the transparent canvas
+around the pill (440×96) still receives pointer input.
+
+## Building
+
+Builds run on a remote box through [rcargo](https://crates.io/crates/rcargo) (`rcargo.toml`,
+`rcargo test`, `rcargo check -p dingdong-island`). `cargo build` works too; the island needs
+GPUI's Linux system libraries (Wayland/X11, xkbcommon, fontconfig, Vulkan).
+
+`patches/xattr` is a one-line patch for `xattr 0.2.3` (pulled in by GPUI): newer `libc` no longer
+defines `ENOATTR` on Linux. Drop it once GPUI updates its dependency.
+
+## License
+
+MIT
