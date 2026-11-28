@@ -1367,7 +1367,7 @@ dependencies = [
 
 [[package]]
 name = "dingdong-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -1382,7 +1382,7 @@ dependencies = [
 
 [[package]]
 name = "dingdong-island"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
@@ -1399,14 +1399,14 @@ dependencies = [
 
 [[package]]
 name = "dingdong-lottie"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "dingdong-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "dingdong-core",
@@ -1416,7 +1416,7 @@ dependencies = [
 
 [[package]]
 name = "dingdongd"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
