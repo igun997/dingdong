@@ -60,6 +60,10 @@ const SETTINGS_POLL: Duration = Duration::from_secs(2);
 const BURST_N: usize = 6;
 const BURST_WINDOW: Duration = Duration::from_secs(5);
 const MIN_BOOM_GAP: Duration = Duration::from_millis(280);
+/// The fire keeps burning this long while the rocket docks in the middle of the screen.
+const FINALE_BURN: Duration = Duration::from_secs(16);
+/// ...and winds down this long after it lifts off.
+const AFTER_LIFTOFF: Duration = Duration::from_secs(3);
 
 /// A notification waiting to be shown.
 struct Shown {
@@ -109,6 +113,8 @@ pub struct Island {
     /// One overlay per display: the fire covers every screen, wherever the pet and island are.
     fire: Vec<WindowHandle<FireFx>>,
     fire_left: usize,
+    /// The rocket is busy with the on-fire finale (dock in the middle, launch, return).
+    finale_active: bool,
     fx_tx: Sender<fx::Evt>,
     burst: VecDeque<Instant>,
     last_boom: Option<Instant>,
@@ -231,6 +237,7 @@ impl Island {
             pet_tx,
             fire: Vec::new(),
             fire_left: 0,
+            finale_active: false,
             fx_tx,
             burst: VecDeque::new(),
             last_boom: None,
@@ -368,6 +375,12 @@ impl Island {
             }
             PetEvt::Clicked => self.on_tray(Cmd::Peek, cx),
             PetEvt::Launched => self.play_effect(SoundFx::Launch),
+            PetEvt::FinaleLaunched => {
+                for h in &self.fire {
+                    let _ = h.update(cx, |f, _, _| f.burn_down(AFTER_LIFTOFF));
+                }
+            }
+            PetEvt::FinaleDone => self.finale_active = false,
         }
     }
 
@@ -468,6 +481,31 @@ impl Island {
                 Err(e) => eprintln!("dingdong-island: cannot open the fire window: {e}"),
             }
         }
+        self.start_finale(cx);
+    }
+
+    /// The whole-screen fire calls the rocket to the middle of the screen: it docks, then launches
+    /// up and away, then comes home.
+    fn start_finale(&mut self, cx: &mut Context<Self>) {
+        let Some(h) = &self.pet else { return };
+        let s = &self.screen;
+        let (sx, sy) = (f32::from(s.origin.x), f32::from(s.origin.y));
+        let (sw, sh) = (f32::from(s.size.width), f32::from(s.size.height));
+        let center = [
+            sx + sw / 2.0 - pet::SIZE / 2.0,
+            sy + sh / 2.0 - pet::SIZE / 2.0,
+        ];
+        let exit = [center[0], sy - pet::SIZE * 2.2];
+        let (hx, hy) = self.home();
+        self.finale_active = true;
+        self.pending = None;
+        self.pending_task = None;
+        let _ = h.update(cx, |p, _, cx| {
+            p.finale(center, exit, [hx as f32, hy as f32], cx)
+        });
+        for f in &self.fire {
+            let _ = f.update(cx, |f, _, _| f.set_burn(FINALE_BURN));
+        }
     }
 
     fn stop_fire(&mut self, cx: &mut Context<Self>) {
@@ -514,7 +552,7 @@ impl Island {
 
     /// Show an event: the pet flies to the island first when it is out and allowed to.
     fn announce(&mut self, s: Shown, cx: &mut Context<Self>) {
-        let fly = self.settings.fly && self.pet.is_some() && !self.expanded;
+        let fly = self.settings.fly && self.pet.is_some() && !self.expanded && !self.finale_active;
         if !fly {
             self.show_card(s, cx);
             return;

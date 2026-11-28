@@ -30,9 +30,16 @@
   "headings": 16,
   "rows": 3
  },
+ "rocket-descent": {
+  "cols": 3,
+  "frames": 9,
+  "cell": 216,
+  "cell_h": 216,
+  "fps": 14
+ },
  "rocket-land": {
-  "cols": 14,
-  "frames": 28,
+  "cols": 15,
+  "frames": 30,
   "cell": 216,
   "cell_h": 216,
   "fps": 15,

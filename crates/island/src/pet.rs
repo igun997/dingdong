@@ -26,8 +26,16 @@ pub const SIZE: f32 = 216.0;
 
 /// Critically damped spring toward the target: a ~500 px flight takes about a second.
 const STIFFNESS: f32 = 40.0;
+/// The way home is gentler: a banked boostback to a point above the pad, then a slow vertical descent.
+const STIFFNESS_BOOSTBACK: f32 = 26.0;
+const STIFFNESS_DESCENT: f32 = 14.0;
+/// How far above the landing burn's start the boostback ends, px.
+const APPROACH: f32 = 220.0;
 const MAX_SPEED: f32 = 1500.0;
 const DRAG_START: f32 = 4.0;
+/// Docked at the middle of the screen this long before the finale lift-off.
+const DOCK_HOLD: Duration = Duration::from_millis(1400);
+const ASCEND_ACC: f32 = 1700.0;
 /// Our own window moves also come back as bounds changes: ignore those for a moment.
 const ECHO: Duration = Duration::from_millis(500);
 const IDLE_TICK: Duration = Duration::from_millis(100);
@@ -48,6 +56,10 @@ pub enum Evt {
     Clicked,
     /// Engines lit for a lift-off (play the rumble).
     Launched,
+    /// The finale rocket has docked at the middle of the screen and is lighting up to leave.
+    FinaleLaunched,
+    /// The finale is over: the rocket is back on its pad.
+    FinaleDone,
 }
 
 #[derive(Clone, Copy)]
@@ -60,6 +72,37 @@ enum Phase {
     Landing(Instant),
 }
 
+/// How the current flight is being flown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Run {
+    /// Straight at the target, nose first.
+    Direct,
+    /// Heading home: nose first, turning upright as it nears the point above the pad.
+    Boostback,
+    /// Heading home: straight down, legs coming out.
+    Descent,
+    /// Straight up and off the top of the screen, accelerating.
+    Ascend,
+}
+
+/// The on-fire finale: dock at the middle of the screen, then launch up and away, then come home.
+#[derive(Clone, Copy)]
+enum Finale {
+    /// Flying to (and landing on) the pad in the middle.
+    ToPad,
+    /// Docked; lights up when the hold is over.
+    Dock(Instant),
+    Ascend,
+    /// Back from above the screen, heading for the home pad.
+    Return,
+}
+
+#[derive(Clone, Copy)]
+struct Spots {
+    exit: [f32; 2],
+    home: [f32; 2],
+}
+
 #[derive(Clone, Copy)]
 struct Dest {
     x: f32,
@@ -68,6 +111,23 @@ struct Dest {
     announce: bool,
     /// Heading back to the pad (lands on arrival).
     home: bool,
+    /// A pad other than the one it stands on: it has to leave this one first.
+    takeoff: bool,
+    /// Straight up and out of the screen.
+    ascend: bool,
+}
+
+impl Dest {
+    fn to(x: f32, y: f32) -> Self {
+        Self {
+            x,
+            y,
+            announce: false,
+            home: false,
+            takeoff: false,
+            ascend: false,
+        }
+    }
 }
 
 /// What a new pet needs to know.
@@ -94,6 +154,11 @@ pub struct Pet {
     vel: [f32; 2],
     target: [f32; 2],
     flying: bool,
+    run: Run,
+    finale: Option<Finale>,
+    spots: Option<Spots>,
+    /// 0..1 progress of the descent (picks the leg state).
+    descent_k: f32,
     angle: f32,
     started: Instant,
     last_frame: Option<Instant>,
@@ -157,6 +222,10 @@ impl Pet {
             vel: [0.0; 2],
             target: [x as f32, y as f32],
             flying: false,
+            run: Run::Direct,
+            finale: None,
+            spots: None,
+            descent_k: 0.0,
             angle: 0.0,
             started: now,
             last_frame: None,
@@ -182,12 +251,13 @@ impl Pet {
 
     /// Fly to `(x, y)` (top-left, logical px). `announce`: send `Evt::Arrived` on landing there.
     pub fn fly_to(&mut self, x: f32, y: f32, announce: bool, cx: &mut Context<Self>) {
+        if self.finale.is_some() {
+            return;
+        }
         self.order(
             Dest {
-                x,
-                y,
                 announce,
-                home: false,
+                ..Dest::to(x, y)
             },
             cx,
         );
@@ -195,26 +265,53 @@ impl Pet {
 
     /// Fly back to the pad at `(x, y)` (top-left of the resting window) and land.
     pub fn go_home(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        if self.finale.is_some() {
+            return;
+        }
         self.order(
             Dest {
-                x,
-                y,
-                announce: false,
                 home: true,
+                ..Dest::to(x, y)
             },
             cx,
         );
     }
 
+    /// The on-fire finale, wherever the rocket is: fly to `center` (top-left of the resting window),
+    /// dock there, launch up past `exit`, then come back and land on `home`.
+    pub fn finale(
+        &mut self,
+        center: [f32; 2],
+        exit: [f32; 2],
+        home: [f32; 2],
+        cx: &mut Context<Self>,
+    ) {
+        self.spots = Some(Spots { exit, home });
+        self.finale = Some(Finale::ToPad);
+        self.queued = None;
+        let d = Dest {
+            home: true,
+            takeoff: true,
+            ..Dest::to(center[0], center[1])
+        };
+        self.order(d, cx);
+    }
+
     fn order(&mut self, d: Dest, cx: &mut Context<Self>) {
+        self.order_inner(d);
+        cx.notify();
+    }
+
+    fn order_inner(&mut self, d: Dest) {
         match self.phase {
-            Phase::Idle if d.home => {} // already there
+            Phase::Idle if d.home && !d.takeoff => {} // already there
             Phase::Idle => self.take_off(d),
+            // already on the way home: don't restart the approach
+            Phase::Airborne if d.home && matches!(self.run, Run::Boostback | Run::Descent) => {}
             Phase::Airborne => self.head_to(d),
             // a build, launch or landing is never cut short
             Phase::Building(_) | Phase::Launching(_) | Phase::Landing(_) => self.queued = Some(d),
         }
-        cx.notify();
     }
 
     fn take_off(&mut self, d: Dest) {
@@ -231,18 +328,26 @@ impl Pet {
     /// The landing burn starts `lift` px above the pad, so a flight home aims there.
     fn head_to(&mut self, d: Dest) {
         self.dest = Some(d);
-        let lift = if d.home && self.fx {
-            self.sprites.lift
+        if d.ascend {
+            self.run = Run::Ascend;
+            self.target = [d.x, d.y];
+        } else if d.home && self.fx {
+            // aim above the pad first; the burn starts `lift` px over it
+            self.run = Run::Boostback;
+            self.target = [d.x, d.y - self.sprites.lift - APPROACH];
         } else {
-            0.0
-        };
-        self.target = [d.x, d.y - lift];
+            self.run = Run::Direct;
+            self.target = [d.x, d.y];
+        }
         self.flying = true;
     }
 
     fn on_bounds(&mut self, b: Bounds<Pixels>, cx: &mut Context<Self>) {
         let still = matches!(self.phase, Phase::Idle | Phase::Airborne);
-        let busy = self.flying || !still || self.last_cmd.is_some_and(|t| t.elapsed() < ECHO);
+        let busy = self.flying
+            || !still
+            || self.finale.is_some()
+            || self.last_cmd.is_some_and(|t| t.elapsed() < ECHO);
         if busy {
             return;
         }
@@ -287,6 +392,32 @@ impl Pet {
                     self.head_to(d);
                 }
             }
+            Phase::Idle => {
+                if let Some(Finale::Dock(t0)) = self.finale
+                    && t0.elapsed() >= DOCK_HOLD
+                    && let Some(sp) = self.spots
+                {
+                    // docked long enough: light up and go
+                    self.finale = Some(Finale::Ascend);
+                    let _ = self.tx.try_send(Evt::FinaleLaunched);
+                    self.take_off(Dest {
+                        ascend: true,
+                        ..Dest::to(sp.exit[0], sp.exit[1])
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// On the pad again: the finale moves on from here.
+    fn landed(&mut self) {
+        match self.finale {
+            Some(Finale::ToPad) => self.finale = Some(Finale::Dock(Instant::now())),
+            Some(Finale::Return) => {
+                self.finale = None;
+                let _ = self.tx.try_send(Evt::FinaleDone);
+            }
             _ => {}
         }
     }
@@ -294,8 +425,9 @@ impl Pet {
     fn settle(&mut self) {
         self.phase = Phase::Idle;
         self.started = Instant::now();
+        self.landed();
         if let Some(d) = self.queued.take()
-            && !d.home
+            && (!d.home || d.takeoff)
         {
             self.take_off(d);
         }
@@ -305,15 +437,45 @@ impl Pet {
     fn step(&mut self, dt: f32, scale: f32) -> bool {
         let mut moving = false;
         let was_flying = self.flying;
+        if self.flying && self.run == Run::Ascend {
+            // no spring: it just keeps accelerating until it is off the top of the screen
+            self.vel[1] -= ASCEND_ACC * dt;
+            self.vel[0] *= 1.0 - (dt * 6.0).min(1.0);
+            for i in 0..2 {
+                self.pos[i] += self.vel[i] * dt;
+            }
+            self.angle = wrap(self.angle - self.angle * (dt * 10.0).min(1.0));
+            if self.pos[1] <= self.target[1] {
+                self.flying = false;
+                self.run = Run::Direct;
+                self.vel = [0.0; 2];
+                self.dest = None;
+                if let Some(sp) = self.spots {
+                    // back in from above, down onto the home pad
+                    self.finale = Some(Finale::Return);
+                    self.order_inner(Dest {
+                        home: true,
+                        ..Dest::to(sp.home[0], sp.home[1])
+                    });
+                }
+            }
+            self.command(scale);
+            return true;
+        }
         if self.flying {
             let d = [self.target[0] - self.pos[0], self.target[1] - self.pos[1]];
-            let damping = 2.0 * STIFFNESS.sqrt();
+            let stiffness = match self.run {
+                Run::Direct | Run::Ascend => STIFFNESS,
+                Run::Boostback => STIFFNESS_BOOSTBACK,
+                Run::Descent => STIFFNESS_DESCENT,
+            };
+            let damping = 2.0 * stiffness.sqrt();
             // semi-implicit Euler in small steps keeps the spring stable at low frame rates
             let n = (dt / (1.0 / 240.0)).ceil().max(1.0) as u32;
             let h = dt / n as f32;
             for _ in 0..n {
                 for i in 0..2 {
-                    let a = STIFFNESS * (self.target[i] - self.pos[i]) - damping * self.vel[i];
+                    let a = stiffness * (self.target[i] - self.pos[i]) - damping * self.vel[i];
                     self.vel[i] += a * h;
                 }
                 let speed = self.vel[0].hypot(self.vel[1]);
@@ -329,9 +491,8 @@ impl Pet {
             }
             let speed = self.vel[0].hypot(self.vel[1]);
             let dist = (self.target[0] - self.pos[0]).hypot(self.target[1] - self.pos[1]);
-            // nose toward where it is going; upright when going home (it descends engines-first)
-            let home = self.dest.is_some_and(|d| d.home);
-            let want = if home {
+            // nose toward where it is going; upright for the final approach and the descent
+            let want = if self.run == Run::Descent || (self.run == Run::Boostback && dist < 200.0) {
                 0.0
             } else if speed > 25.0 {
                 self.vel[0].atan2(-self.vel[1])
@@ -341,10 +502,25 @@ impl Pet {
                 0.0
             };
             self.angle = wrap(self.angle + wrap(want - self.angle) * (dt * 10.0).min(1.0));
-            if dist < 1.5 && speed < 15.0 {
+            if self.run == Run::Boostback && dist < 12.0 {
+                // over the pad: now straight down
+                self.run = Run::Descent;
+                if let Some(d) = self.dest {
+                    self.target = [d.x, d.y - self.sprites.lift];
+                }
+            }
+            self.descent_k = if self.run == Run::Descent {
+                (1.0 - dist / APPROACH).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let settled = dist < 1.5 && speed < 15.0;
+            let touched = self.run == Run::Descent && dist < 3.0 && speed < 30.0;
+            if settled || touched {
                 self.pos = self.target;
                 self.vel = [0.0; 2];
                 self.flying = false;
+                self.run = Run::Direct;
                 if let Some(d) = self.dest.take() {
                     if d.announce {
                         let _ = self.tx.try_send(Evt::Arrived);
@@ -358,6 +534,7 @@ impl Pet {
                         } else {
                             self.phase = Phase::Idle;
                             self.started = Instant::now();
+                            self.landed();
                         }
                     } else {
                         // hovering at the island
@@ -414,12 +591,23 @@ impl Render for Pet {
                 if !self.flying {
                     bob = 3.0 * (t * 2.6).sin();
                 }
-                // nearest of the pre-rotated headings; the thrust frame cycles with time
-                let col = ((self.angle.rem_euclid(TAU) / TAU * sp.headings as f32).round()
-                    as usize)
-                    % sp.headings;
-                let row = (t * sp.flight.layout.fps) as usize % 3;
-                (&sp.flight, row * sp.headings + col)
+                if self.flying && self.run == Run::Descent {
+                    // coming down: legs folded, half out, out as it nears the pad
+                    let legs = match self.descent_k {
+                        k if k < 0.3 => 0,
+                        k if k < 0.6 => 1,
+                        _ => 2,
+                    };
+                    let col = (t * sp.descent.layout.fps) as usize % 3;
+                    (&sp.descent, legs * 3 + col)
+                } else {
+                    // nearest of the pre-rotated headings; the thrust frame cycles with time
+                    let col = ((self.angle.rem_euclid(TAU) / TAU * sp.headings as f32).round()
+                        as usize)
+                        % sp.headings;
+                    let row = (t * sp.flight.layout.fps) as usize % 3;
+                    (&sp.flight, row * sp.headings + col)
+                }
             }
         };
         let (ox, oy) = sheet.origin(idx);

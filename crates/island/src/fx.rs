@@ -63,8 +63,22 @@ impl FireFx {
 
     /// More notifications arrived: keep burning.
     pub fn extend(&mut self) {
+        self.set_burn(BURN);
+    }
+
+    /// Burn for at least `d` more (never shortening what is already scheduled).
+    pub fn set_burn(&mut self, d: Duration) {
         if self.ending.is_none() {
-            self.until = (Instant::now() + BURN).min(self.started + MAX_TOTAL);
+            self.until = self
+                .until
+                .max((Instant::now() + d).min(self.started + MAX_TOTAL));
+        }
+    }
+
+    /// Wind down: stop `d` from now even if a longer burn was scheduled.
+    pub fn burn_down(&mut self, d: Duration) {
+        if self.ending.is_none() {
+            self.until = (Instant::now() + d).min(self.until);
         }
     }
 

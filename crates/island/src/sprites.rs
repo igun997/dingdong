@@ -36,6 +36,8 @@ struct Manifest {
     launch: Layout,
     #[serde(rename = "rocket-flight")]
     flight: Layout,
+    #[serde(rename = "rocket-descent")]
+    descent: Layout,
     #[serde(rename = "rocket-land")]
     land: Layout,
     #[serde(rename = "fx-explosion")]
@@ -73,6 +75,7 @@ pub struct Sprites {
     pub construct: Sheet,
     pub launch: Sheet,
     pub flight: Sheet,
+    pub descent: Sheet,
     pub land: Sheet,
     pub explosion: Sheet,
     pub fire: Sheet,
@@ -100,6 +103,7 @@ impl Sprites {
             ),
             launch: sheet(include_bytes!("../assets/rocket-launch.png"), m.launch),
             flight: sheet(include_bytes!("../assets/rocket-flight.png"), m.flight),
+            descent: sheet(include_bytes!("../assets/rocket-descent.png"), m.descent),
             land: sheet(include_bytes!("../assets/rocket-land.png"), m.land),
             explosion: sheet(include_bytes!("../assets/fx-explosion.png"), m.explosion),
             fire: sheet(include_bytes!("../assets/fx-fire.png"), m.fire),
@@ -139,6 +143,10 @@ mod tests {
             (
                 include_bytes!("../assets/rocket-flight.png").as_slice(),
                 m.flight,
+            ),
+            (
+                include_bytes!("../assets/rocket-descent.png").as_slice(),
+                m.descent,
             ),
             (
                 include_bytes!("../assets/rocket-land.png").as_slice(),

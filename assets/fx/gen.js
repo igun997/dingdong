@@ -179,9 +179,10 @@ function exhaust(b, x, y, len, t, seed = 3) {
   over(b, vflip(tmp), x - 15, y - 3);
 }
 
-function puff(b, x, y, r, fade, seed) {
+function puff(b, x, y, r0, fade, seed) {
+  const r = r0 * (1 - 0.35 * clamp(fade));
   if (r < 1) return;
-  const dens = clamp(1 - fade);
+  const dens = clamp(1 - Math.max(0, fade - 0.55) * 2.2); // solid first, dithers away only at the end
   if (dens <= 0.02) return;
   b.blob(x + 1, y + 1, r, SMOKE[0], dens, 0.3);
   b.blob(x, y, r * 0.86, SMOKE[1], dens, 0.3);
@@ -193,14 +194,14 @@ function puff(b, x, y, r, fade, seed) {
 function groundSmoke(b, u, strength, seed = 11) {
   const rnd = rng(seed);
   const baseY = TOP + H_ALL + 1;
-  const n = 9;
+  const n = 8;
   for (let i = 0; i < n; i++) {
     const side = i % 2 ? 1 : -1;
     const a = rnd(), r0 = 3 + rnd() * 4;
     const reach = (6 + a * 22) * ease.out(clamp(u * 1.3));
     const x = CX + side * reach + (rnd() - 0.5) * 3;
     const y = baseY - 1 - rnd() * 6 - u * (3 + a * 5);
-    puff(b, x, y, r0 + u * (5 + a * 4), clamp((u - 0.55) * 1.8) + (1 - strength), seed + i);
+    puff(b, x, y, r0 + u * (3 + a * 3), clamp((u - 0.4) * 1.9) + (1 - strength), seed + i);
   }
 }
 
@@ -391,25 +392,38 @@ function flightFrames() {
   return frames;
 }
 
-// landing: the burn from above with legs deploying, touchdown dust, settle
+// descent: upright with the burn on, legs folded / half / out (the rocket comes down in these)
+function descentFrames() {
+  const out = [];
+  for (const k of [0, 0.5, 1])
+    for (let t = 0; t < 3; t++) {
+      const b = newCell();
+      exhaust(b, CX, TOP + H_ALL - 1, 15 + t * 1.5, t * 1.7 + 0.3, 7);
+      over(b, rocketLayer({ legs: k }), 0, 0);
+      out.push(b.scaled(S));
+    }
+  return out;
+}
+
+// landing: the last LIFT px with the burn throttling down, dust, touchdown, settle (legs already out)
 function landFrames() {
   const out = [];
-  const N = 28;
+  const N = 30;
+  const TOUCH = 17;
   for (let f = 0; f < N; f++) {
     const b = newCell();
-    const down = f < 16 ? ease.out(f / 16) : 1; // 0 = hovering LIFT px up, 1 = on the pad
+    const down = f < TOUCH ? ease.io(f / TOUCH) : 1; // soft start, soft touch
     const y = TOP - LIFT * (1 - down);
-    const touch = f >= 16 ? (f - 16) / (N - 16) : 0;
     slab(b);
-    const legs = clamp((f - 3) / 7);
-    const flameLen = f < 16 ? (17 - f * 0.5) * (1 - clamp((f - 11) / 6) * 0.7) : f < 18 ? 3 : 0;
-    if (flameLen > 1.5) exhaust(b, CX, y + H_ALL - 1, flameLen, f * 0.55, 3);
-    // dust ring from the burn, then settling
-    if (f >= 10) groundSmoke(b, clamp((f - 10) / 17), clamp((f - 10) / 6), 33);
-    const bounce = f >= 16 && f < 19 ? 1 : 0; // legs absorb the touchdown
-    over(b, rocketLayer({ y: y + bounce, legs }), 0, 0);
-    if (f >= 16 && f < 20) b.pset(CX - 8, TOP + H_ALL + 1, K.green);
-    void touch;
+    const throttle = f < TOUCH ? lerp(15, 6.5, ease.io(f / TOUCH)) : f < TOUCH + 2 ? 3 : 0;
+    // ground effect: the burn kicks up dust as it nears the pad, then it rolls out and clears
+    if (f >= 7) groundSmoke(b, clamp((f - 7) / 19), clamp((f - 7) / 6), 33);
+    if (throttle > 1.5) exhaust(b, CX, y + H_ALL - 1, throttle, f * 0.55, 3);
+    // the legs take the touchdown: one px of compression, a little rebound, then still
+    const press = f === TOUCH || f === TOUCH + 1 ? 1 : f === TOUCH + 2 ? 0 : 0;
+    over(b, rocketLayer({ y: y + press, legs: 1 }), 0, 0);
+    if (f >= TOUCH) b.pset(CX - 8, TOP + H_ALL + 1, f < N - 1 ? K.green : K.green); // beacon: down and safe
+    if (f === TOUCH) sparks(b, CX - 6, TOP + H_ALL + 1, 0.2, 4, 77, 6);
     out.push(b);
   }
   return out;
@@ -537,8 +551,11 @@ const flight = flightFrames();
 save("rocket-flight", P.pack(flight, { cols: HEADINGS }), { fps: 14, headings: HEADINGS, rows: 3 });
 preview("flight", flight.slice(0, HEADINGS), 120, 1);
 
+const descent = descentFrames();
+save("rocket-descent", P.pack(descent, { cols: 3 }), { fps: 14 });
+
 const land = landFrames();
-save("rocket-land", sheetToBuf(land, 14), { fps: 15, lift: LIFT * S });
+save("rocket-land", sheetToBuf(land, 15), { fps: 15, lift: LIFT * S });
 preview("land", land, 66);
 
 const ex = explosionSheet();

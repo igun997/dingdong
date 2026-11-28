@@ -104,10 +104,13 @@ rocket pet on the desktop or hidden in the tray (your choice, below).
   (stage by stage, welding sparks, legs unfold, crane clears). Then it idles on its pad, venting vapor. Drag it
   anywhere (the spot is remembered); click it to show the latest event. When an event arrives it **lifts
   off** (ignition, billowing smoke, engine rumble), **flies to where the island appears** and hovers there
-  while the card is shown, then comes back with a landing burn, deploys its legs and touches down.
+  while the card is shown, then goes home: a banked boostback to a point above the pad, a flip upright, a
+  slow descent with the legs coming out, a landing burn, dust, touchdown.
 - **On-fire mode**: six or more notifications within five seconds set the **whole screen** on fire (every
   display, whatever the pet is doing): a wall of flames along the bottom and explosions popping up all over,
-  with sound, for as long as the burst lasts. The overlay is click-through.
+  with sound, for as long as the burst lasts. The overlay is click-through. The rocket, wherever it is
+  (even in the middle of a flight), **flies to the middle of the screen, docks on a pad there, then
+  launches straight up and off the top**, and later comes back down onto its own pad.
 - **Tray mode**: no pet, only the tray icon (a bell, with a source-colored badge while something is
   unread). Left click shows the latest event, middle click marks everything read.
 - While nothing is shown, the island window is click-through, so it never blocks what is under it.
