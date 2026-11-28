@@ -5,7 +5,7 @@
 //
 // Everything is drawn in code from shapes (no reference images): a Falcon 9 style rocket, its
 // construction (crane, welding), idle, launch, flight and landing; plus the "on fire" screen
-// effects (explosions, a wall of fire). Art is 72x72 px per rocket cell and is exported at 2x.
+// effects (explosions, a wall of fire). Art is 72x72 px per rocket cell and is exported at 3x.
 "use strict";
 
 const fs = require("fs");
@@ -18,7 +18,7 @@ fs.mkdirSync(OUT, { recursive: true });
 fs.mkdirSync(PREV, { recursive: true });
 
 const CELL = 72; // art pixels per rocket cell
-const S = 2; // export scale
+const S = 3; // export scale (3x: a ~115 px tall rocket)
 const HEADINGS = 16;
 
 const c = (r, g, b) => P.rgb(r, g, b);

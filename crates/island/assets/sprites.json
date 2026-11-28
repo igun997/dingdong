@@ -2,30 +2,30 @@
  "rocket-idle": {
   "cols": 8,
   "frames": 8,
-  "cell": 144,
-  "cell_h": 144,
+  "cell": 216,
+  "cell_h": 216,
   "fps": 6
  },
  "rocket-construct": {
   "cols": 12,
   "frames": 48,
-  "cell": 144,
-  "cell_h": 144,
+  "cell": 216,
+  "cell_h": 216,
   "fps": 12
  },
  "rocket-launch": {
   "cols": 12,
   "frames": 36,
-  "cell": 144,
-  "cell_h": 144,
+  "cell": 216,
+  "cell_h": 216,
   "fps": 15,
-  "lift": 28
+  "lift": 42
  },
  "rocket-flight": {
   "cols": 16,
   "frames": 48,
-  "cell": 144,
-  "cell_h": 144,
+  "cell": 216,
+  "cell_h": 216,
   "fps": 14,
   "headings": 16,
   "rows": 3
@@ -33,10 +33,10 @@
  "rocket-land": {
   "cols": 14,
   "frames": 28,
-  "cell": 144,
-  "cell_h": 144,
+  "cell": 216,
+  "cell_h": 216,
   "fps": 15,
-  "lift": 28
+  "lift": 42
  },
  "fx-explosion": {
   "cols": 14,
@@ -56,8 +56,8 @@
   "scale": 4
  },
  "meta": {
-  "rocket_cell": 144,
+  "rocket_cell": 216,
   "headings": 16,
-  "lift": 28
+  "lift": 42
  }
 }

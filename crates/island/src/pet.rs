@@ -22,7 +22,7 @@ use crate::{
 };
 
 /// Window edge in px; equals the rocket cell in `sprites.json` (checked by a test).
-pub const SIZE: f32 = 144.0;
+pub const SIZE: f32 = 216.0;
 
 /// Critically damped spring toward the target: a ~500 px flight takes about a second.
 const STIFFNESS: f32 = 40.0;
@@ -33,10 +33,10 @@ const ECHO: Duration = Duration::from_millis(500);
 const IDLE_TICK: Duration = Duration::from_millis(100);
 /// The part of the window that takes clicks and drags: the rocket and its legs.
 const HIT: Input = Input::Rect {
-    x: 40,
-    y: 10,
-    w: 64,
-    h: 124,
+    x: 60,
+    y: 15,
+    w: 96,
+    h: 186,
 };
 
 pub enum Evt {
@@ -412,7 +412,7 @@ impl Render for Pet {
             ),
             Phase::Airborne => {
                 if !self.flying {
-                    bob = 2.0 * (t * 2.6).sin();
+                    bob = 3.0 * (t * 2.6).sin();
                 }
                 // nearest of the pre-rotated headings; the thrust frame cycles with time
                 let col = ((self.angle.rem_euclid(TAU) / TAU * sp.headings as f32).round()
@@ -464,9 +464,9 @@ impl Render for Pet {
             .children((self.unread > 0).then(|| {
                 div()
                     .absolute()
-                    .top(px(22.0))
-                    .right(px(40.0))
-                    .size(px(13.0))
+                    .top(px(33.0))
+                    .right(px(60.0))
+                    .size(px(16.0))
                     .rounded_full()
                     .bg(rgb(0xE8454B))
                     .border_2()
