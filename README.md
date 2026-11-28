@@ -111,6 +111,9 @@ rocket pet on the desktop or hidden in the tray (your choice, below).
   with sound, for as long as the burst lasts. The overlay is click-through. The rocket, wherever it is
   (even in the middle of a flight), **flies to the middle of the screen, docks on a pad there, then
   launches straight up and off the top**, and later comes back down onto its own pad.
+
+  ![On-fire mode: the rocket flying to the middle of the screen, explosions, the notification list](docs/screenshots/on-fire-flight.png)
+  ![On-fire mode: the rocket docked in the middle of the screen while the fire burns](docs/screenshots/on-fire-dock.png)
 - **Tray mode**: no pet, only the tray icon (a bell, with a source-colored badge while something is
   unread). Left click shows the latest event, middle click marks everything read.
 - While nothing is shown, the island window is click-through, so it never blocks what is under it.
