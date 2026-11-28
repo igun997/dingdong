@@ -21,6 +21,15 @@ GitHub / GitLab / Jira ──webhook──▶ dingdongd ──SSE──▶ dingd
 | `crates/lottie` | – | minimal Lottie interpreter: one frame to transformed polylines |
 | `crates/island` | `dingdong-island` | the pill, built on [GPUI](https://gpui.rs) |
 
+## Demo
+
+![dingdong demo: the rocket is built, launches for a notification, lands again, then a burst sets the screen on fire](docs/media/dingdong-demo.gif)
+
+The same recording with sound (a synthesized chime, engine rumble and explosions):
+[docs/media/dingdong-demo.mp4](docs/media/dingdong-demo.mp4). In order: the crane builds the rocket, one
+notification (lift-off, flight, card, pointer on it dismisses it, boostback and landing), then eight at once
+(the list, the whole screen on fire, the rocket docks in the middle and launches, then comes home).
+
 ## Install with an AI agent
 
 Paste this into Claude Code / Codex on the machine that should run the island:
