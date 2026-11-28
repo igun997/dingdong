@@ -105,6 +105,70 @@ pub fn wav(samples: &[i16]) -> Vec<u8> {
     out
 }
 
+/// Effects beside the notification chimes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fx {
+    /// Engine rumble for the rocket's lift-off.
+    Launch,
+    /// An explosion on the on-fire screen.
+    Boom,
+}
+
+fn noise(seed: u32) -> impl FnMut() -> f32 {
+    let mut s = seed | 1;
+    move || {
+        s ^= s << 13;
+        s ^= s >> 17;
+        s ^= s << 5;
+        (s as f32 / u32::MAX as f32) * 2.0 - 1.0
+    }
+}
+
+pub fn synth_fx(kind: Fx) -> Vec<i16> {
+    let len = match kind {
+        Fx::Boom => 1.1,
+        Fx::Launch => 2.4,
+    };
+    let n = (len * RATE as f32) as usize;
+    let mut buf = vec![0.0f32; n];
+    let mut rnd = noise(match kind {
+        Fx::Boom => 7,
+        Fx::Launch => 19,
+    });
+    let mut lp = 0.0f32;
+    for (i, out) in buf.iter_mut().enumerate() {
+        let t = i as f32 / RATE as f32;
+        let v = match kind {
+            Fx::Boom => {
+                // noise through a low-pass that closes as the blast dies, plus a sub thump
+                let a = 0.25 * (-t * 3.0).exp() + 0.015;
+                lp += (rnd() - lp) * a;
+                lp * (-t * 3.2).exp() * 1.6 + (TAU * 52.0 * t).sin() * (-t * 8.0).exp() * 0.7
+            }
+            Fx::Launch => {
+                // ignition crackle, then a swelling rumble that brightens as it climbs
+                let a = 0.03 + 0.10 * (t / len);
+                lp += (rnd() - lp) * a;
+                let swell = (t / 0.7).min(1.0) * (1.0 - ((t - 1.6) / 0.8).clamp(0.0, 1.0));
+                let crackle = if t < 0.5 && rnd() > 0.93 {
+                    rnd() * 0.8
+                } else {
+                    0.0
+                };
+                lp * 1.9 * swell
+                    + crackle * (1.0 - t / 0.5).max(0.0)
+                    + (TAU * 46.0 * t).sin() * 0.25 * swell
+            }
+        };
+        *out = v * (t / 0.006).min(1.0) * (((len - t) / 0.05).clamp(0.0, 1.0));
+    }
+    let peak = buf.iter().fold(0.0f32, |m, v| m.max(v.abs())).max(1e-6);
+    let norm = 0.8 / peak;
+    buf.iter()
+        .map(|v| (v * norm * i16::MAX as f32) as i16)
+        .collect()
+}
+
 pub struct Sounds {
     player: Option<(&'static str, &'static [&'static str])>,
     dir: PathBuf,
@@ -136,28 +200,41 @@ impl Sounds {
         })
     }
 
-    fn file(&self, kind: Outcome) -> Option<PathBuf> {
-        let name = match kind {
-            Outcome::Info => "info",
-            Outcome::Success => "success",
-            Outcome::Failure => "failure",
-        };
+    /// The cached WAV for `name`, synthesized on first use.
+    fn file(&self, name: &str, make: impl FnOnce() -> Vec<i16>) -> Option<PathBuf> {
         let path = self.dir.join(format!("{name}-v{VERSION}.wav"));
         if !path.exists() {
             // write-then-rename so a player never reads a half-written file
             let tmp = path.with_extension("tmp");
             std::fs::File::create(&tmp)
                 .ok()?
-                .write_all(&wav(&synth(kind)))
+                .write_all(&wav(&make()))
                 .ok()?;
             std::fs::rename(&tmp, &path).ok()?;
         }
         Some(path)
     }
 
-    /// Fire and forget; reaps the child on a throwaway thread.
     pub fn play(&self, kind: Outcome) {
-        let (Some((bin, args)), Some(file)) = (self.player, self.file(kind)) else {
+        let name = match kind {
+            Outcome::Info => "info",
+            Outcome::Success => "success",
+            Outcome::Failure => "failure",
+        };
+        self.play_file(self.file(name, || synth(kind)));
+    }
+
+    pub fn play_fx(&self, kind: Fx) {
+        let name = match kind {
+            Fx::Launch => "launch",
+            Fx::Boom => "boom",
+        };
+        self.play_file(self.file(name, || synth_fx(kind)));
+    }
+
+    /// Fire and forget; reaps the child on a throwaway thread.
+    fn play_file(&self, file: Option<PathBuf>) {
+        let (Some((bin, args)), Some(file)) = (self.player, file) else {
             return;
         };
         if let Ok(mut child) = Command::new(bin)
@@ -197,6 +274,20 @@ mod tests {
                 "{k:?} ends with a click"
             );
             assert!(s.len() < RATE as usize * 2, "{k:?} too long");
+        }
+    }
+
+    #[test]
+    fn effects_are_loud_bounded_and_end_cleanly() {
+        for k in [Fx::Launch, Fx::Boom] {
+            let s = synth_fx(k);
+            let peak = s.iter().map(|v| v.unsigned_abs()).max().unwrap();
+            assert!((20_000..30_000).contains(&peak), "{k:?} peak {peak}");
+            assert!(s.len() < RATE as usize * 3);
+            assert!(
+                s[s.len() - 40..].iter().all(|v| v.unsigned_abs() < 300),
+                "{k:?} ends with a click"
+            );
         }
     }
 

@@ -1,6 +1,8 @@
-//! The rocket pet: a small transparent window that idles on the desktop, can be dragged, and
-//! flies (by moving its own window) to where the island will appear. The art is the atlas made by
-//! `assets/pet/gen_pet.py`: 16 headings x 4 states (idle 0/1, fly 0/1), `CELL` px per cell.
+//! The rocket pet: a small transparent window with a Falcon 9 style rocket. It is built by a crane
+//! when it first appears, idles on its pad, lifts off when a notification arrives, flies (by moving
+//! its own window) to where the island will appear, hovers there, and lands back on its pad.
+//! Sprites come from `assets/fx/gen.js`; with `fx` off the build / launch / landing sequences are
+//! skipped and the rocket just flies.
 
 use std::{
     f32::consts::{PI, TAU},
@@ -10,26 +12,32 @@ use std::{
 
 use async_channel::Sender;
 use gpui::{
-    Bounds, Context, Image, ImageFormat, IntoElement, MouseButton, ObjectFit, Pixels, Point,
-    Render, Subscription, Task, Window, div, img, prelude::*, px, rgb,
+    Bounds, Context, IntoElement, MouseButton, ObjectFit, Pixels, Point, Render, Subscription,
+    Task, Window, div, img, prelude::*, px, rgb,
 };
 
-use crate::placement::{Input, Placer};
+use crate::{
+    placement::{Input, Placer},
+    sprites::{Sheet, Sprites},
+};
 
-pub const SIZE: f32 = 96.0;
-const ANGLES: usize = 16;
-const ROWS: usize = 4;
-const ATLAS_PNG: &[u8] = include_bytes!("../assets/pet.png");
+/// Window edge in px; equals the rocket cell in `sprites.json` (checked by a test).
+pub const SIZE: f32 = 144.0;
 
 /// Critically damped spring toward the target: a ~500 px flight takes about a second.
 const STIFFNESS: f32 = 40.0;
 const MAX_SPEED: f32 = 1500.0;
-/// Below this the rocket sits upright with a small flame; above it flies nose-first.
-const FLY_SPEED: f32 = 60.0;
 const DRAG_START: f32 = 4.0;
 /// Our own window moves also come back as bounds changes: ignore those for a moment.
 const ECHO: Duration = Duration::from_millis(500);
-const IDLE_TICK: Duration = Duration::from_millis(150);
+const IDLE_TICK: Duration = Duration::from_millis(100);
+/// The part of the window that takes clicks and drags: the rocket and its legs.
+const HIT: Input = Input::Rect {
+    x: 40,
+    y: 10,
+    w: 64,
+    h: 124,
+};
 
 pub enum Evt {
     /// Landed at the spot given to `fly_to(.., announce = true)`.
@@ -38,18 +46,54 @@ pub enum Evt {
     Moved(i32, i32),
     /// Clicked (pressed and released without dragging).
     Clicked,
+    /// Engines lit for a lift-off (play the rumble).
+    Launched,
+}
+
+#[derive(Clone, Copy)]
+enum Phase {
+    Building(Instant),
+    Idle,
+    Launching(Instant),
+    /// Flying or hovering.
+    Airborne,
+    Landing(Instant),
+}
+
+#[derive(Clone, Copy)]
+struct Dest {
+    x: f32,
+    y: f32,
+    /// Send `Evt::Arrived` on arrival.
+    announce: bool,
+    /// Heading back to the pad (lands on arrival).
+    home: bool,
+}
+
+/// What a new pet needs to know.
+pub struct Setup {
+    /// Top-left of the resting window, logical px.
+    pub x: i32,
+    pub y: i32,
+    pub fx: bool,
+    pub sprites: Arc<Sprites>,
+    pub tx: Sender<Evt>,
+    pub placer: Placer,
 }
 
 pub struct Pet {
-    atlas: Arc<Image>,
+    sprites: Arc<Sprites>,
+    fx: bool,
     placer: Placer,
     tx: Sender<Evt>,
+    phase: Phase,
+    /// Next order, held until the current build / launch / landing is over.
+    queued: Option<Dest>,
+    dest: Option<Dest>,
     pos: [f32; 2],
     vel: [f32; 2],
     target: [f32; 2],
-    /// A flight is under way; announce the landing when `announce`.
     flying: bool,
-    announce: bool,
     angle: f32,
     started: Instant,
     last_frame: Option<Instant>,
@@ -65,15 +109,24 @@ fn wrap(a: f32) -> f32 {
     (a + PI).rem_euclid(TAU) - PI
 }
 
+fn done(t0: Instant, sheet: &Sheet) -> bool {
+    t0.elapsed().as_secs_f32() * sheet.layout.fps >= sheet.layout.frames as f32
+}
+
+fn frame(t0: Instant, sheet: &Sheet) -> usize {
+    ((t0.elapsed().as_secs_f32() * sheet.layout.fps) as usize).min(sheet.layout.frames - 1)
+}
+
 impl Pet {
-    pub fn new(
-        x: i32,
-        y: i32,
-        tx: Sender<Evt>,
-        placer: Placer,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(setup: Setup, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let Setup {
+            x,
+            y,
+            fx,
+            sprites,
+            tx,
+            placer,
+        } = setup;
         let sub = cx.observe_window_bounds(window, |this, window, cx| {
             this.on_bounds(window.bounds(), cx)
         });
@@ -85,18 +138,27 @@ impl Pet {
                 }
             }
         });
-        placer.set_input(Input::Full);
+        placer.set_input(HIT);
+        let now = Instant::now();
         Self {
-            atlas: Arc::new(Image::from_bytes(ImageFormat::Png, ATLAS_PNG.to_vec())),
+            sprites,
+            fx,
             placer,
             tx,
+            // a new pet is built by the crane; without effects it simply stands there
+            phase: if fx {
+                Phase::Building(now)
+            } else {
+                Phase::Idle
+            },
+            queued: None,
+            dest: None,
             pos: [x as f32, y as f32],
             vel: [0.0; 2],
             target: [x as f32, y as f32],
             flying: false,
-            announce: false,
             angle: 0.0,
-            started: Instant::now(),
+            started: now,
             last_frame: None,
             last_cmd: None,
             unread: 0,
@@ -114,16 +176,73 @@ impl Pet {
         }
     }
 
-    /// Fly to `(x, y)` (top-left, logical px). `announce`: send `Evt::Arrived` on landing.
+    pub fn set_fx(&mut self, fx: bool) {
+        self.fx = fx;
+    }
+
+    /// Fly to `(x, y)` (top-left, logical px). `announce`: send `Evt::Arrived` on landing there.
     pub fn fly_to(&mut self, x: f32, y: f32, announce: bool, cx: &mut Context<Self>) {
-        self.target = [x, y];
-        self.flying = true;
-        self.announce = announce;
+        self.order(
+            Dest {
+                x,
+                y,
+                announce,
+                home: false,
+            },
+            cx,
+        );
+    }
+
+    /// Fly back to the pad at `(x, y)` (top-left of the resting window) and land.
+    pub fn go_home(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        self.order(
+            Dest {
+                x,
+                y,
+                announce: false,
+                home: true,
+            },
+            cx,
+        );
+    }
+
+    fn order(&mut self, d: Dest, cx: &mut Context<Self>) {
+        match self.phase {
+            Phase::Idle if d.home => {} // already there
+            Phase::Idle => self.take_off(d),
+            Phase::Airborne => self.head_to(d),
+            // a build, launch or landing is never cut short
+            Phase::Building(_) | Phase::Launching(_) | Phase::Landing(_) => self.queued = Some(d),
+        }
         cx.notify();
     }
 
+    fn take_off(&mut self, d: Dest) {
+        self.dest = Some(d);
+        if self.fx {
+            self.phase = Phase::Launching(Instant::now());
+            let _ = self.tx.try_send(Evt::Launched);
+        } else {
+            self.phase = Phase::Airborne;
+            self.head_to(d);
+        }
+    }
+
+    /// The landing burn starts `lift` px above the pad, so a flight home aims there.
+    fn head_to(&mut self, d: Dest) {
+        self.dest = Some(d);
+        let lift = if d.home && self.fx {
+            self.sprites.lift
+        } else {
+            0.0
+        };
+        self.target = [d.x, d.y - lift];
+        self.flying = true;
+    }
+
     fn on_bounds(&mut self, b: Bounds<Pixels>, cx: &mut Context<Self>) {
-        let busy = self.flying || self.last_cmd.is_some_and(|t| t.elapsed() < ECHO);
+        let still = matches!(self.phase, Phase::Idle | Phase::Airborne);
+        let busy = self.flying || !still || self.last_cmd.is_some_and(|t| t.elapsed() < ECHO);
         if busy {
             return;
         }
@@ -143,7 +262,46 @@ impl Pet {
         }));
     }
 
-    /// Advance the flight by `dt`; returns whether the rocket is moving.
+    fn command(&mut self, scale: f32) {
+        self.last_cmd = Some(Instant::now());
+        self.placer.move_to(
+            (self.pos[0] * scale).round() as i32,
+            (self.pos[1] * scale).round() as i32,
+        );
+    }
+
+    /// Phase changes that depend on the clock.
+    fn advance(&mut self, scale: f32) {
+        let sp = Arc::clone(&self.sprites);
+        match self.phase {
+            Phase::Building(t0) if done(t0, &sp.construct) => self.settle(),
+            Phase::Landing(t0) if done(t0, &sp.land) => self.settle(),
+            Phase::Launching(t0) if done(t0, &sp.launch) => {
+                // the sheet's last frame has the rocket `lift` px above the pad: carry on from there
+                self.pos[1] -= sp.lift;
+                self.command(scale);
+                self.started = Instant::now();
+                self.phase = Phase::Airborne;
+                // the latest order wins (a notification may have been dismissed while it lifted off)
+                if let Some(d) = self.queued.take().or(self.dest) {
+                    self.head_to(d);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn settle(&mut self) {
+        self.phase = Phase::Idle;
+        self.started = Instant::now();
+        if let Some(d) = self.queued.take()
+            && !d.home
+        {
+            self.take_off(d);
+        }
+    }
+
+    /// Advance the flight by `dt`; returns whether the rocket is turning or moving.
     fn step(&mut self, dt: f32, scale: f32) -> bool {
         let mut moving = false;
         let was_flying = self.flying;
@@ -171,7 +329,11 @@ impl Pet {
             }
             let speed = self.vel[0].hypot(self.vel[1]);
             let dist = (self.target[0] - self.pos[0]).hypot(self.target[1] - self.pos[1]);
-            let want = if speed > 25.0 {
+            // nose toward where it is going; upright when going home (it descends engines-first)
+            let home = self.dest.is_some_and(|d| d.home);
+            let want = if home {
+                0.0
+            } else if speed > 25.0 {
                 self.vel[0].atan2(-self.vel[1])
             } else if dist > 20.0 {
                 d[0].atan2(-d[1])
@@ -183,12 +345,29 @@ impl Pet {
                 self.pos = self.target;
                 self.vel = [0.0; 2];
                 self.flying = false;
-                if std::mem::take(&mut self.announce) {
-                    let _ = self.tx.try_send(Evt::Arrived);
+                if let Some(d) = self.dest.take() {
+                    if d.announce {
+                        let _ = self.tx.try_send(Evt::Arrived);
+                    }
+                    if d.home {
+                        self.angle = 0.0;
+                        if self.fx {
+                            // the landing sheet starts `lift` px lower in its cell than the flight sheet
+                            self.pos[1] += self.sprites.lift;
+                            self.phase = Phase::Landing(Instant::now());
+                        } else {
+                            self.phase = Phase::Idle;
+                            self.started = Instant::now();
+                        }
+                    } else {
+                        // hovering at the island
+                        self.dest = None;
+                    }
                 }
             }
             moving = true;
-        } else {
+        } else if matches!(self.phase, Phase::Airborne) {
+            // hovering: stay upright
             self.angle = wrap(self.angle - self.angle * (dt * 10.0).min(1.0));
             if self.angle.abs() < 0.01 {
                 self.angle = 0.0;
@@ -197,11 +376,7 @@ impl Pet {
             }
         }
         if was_flying {
-            self.last_cmd = Some(Instant::now());
-            self.placer.move_to(
-                (self.pos[0] * scale).round() as i32,
-                (self.pos[1] * scale).round() as i32,
-            );
+            self.command(scale);
         }
         moving
     }
@@ -215,25 +390,40 @@ impl Render for Pet {
             .map_or(0.0, |t| now.duration_since(t).as_secs_f32())
             .min(1.0 / 20.0);
         self.last_frame = Some(now);
-        let moving = self.step(dt, window.scale_factor());
-        if self.flying || moving {
+        let scale = window.scale_factor();
+        self.advance(scale);
+        let moving = self.step(dt, scale);
+        if moving || !matches!(self.phase, Phase::Idle | Phase::Airborne) {
             window.request_animation_frame();
         } else {
             self.last_frame = None;
         }
 
+        let sp = Arc::clone(&self.sprites);
         let t = self.started.elapsed().as_secs_f32();
-        let speed = self.vel[0].hypot(self.vel[1]);
-        let fast = self.flying && speed > FLY_SPEED;
-        let flicker = (t / if fast { 0.07 } else { 0.15 }) as usize % 2;
-        let row = if fast { 2 + flicker } else { flicker };
-        // nearest of the 16 pre-rotated headings
-        let col = ((self.angle.rem_euclid(TAU) / TAU * ANGLES as f32).round() as usize) % ANGLES;
-        let bob = if self.flying {
-            0.0
-        } else {
-            2.0 * (t * 2.6).sin()
+        let mut bob = 0.0;
+        let (sheet, idx) = match self.phase {
+            Phase::Building(t0) => (&sp.construct, frame(t0, &sp.construct)),
+            Phase::Launching(t0) => (&sp.launch, frame(t0, &sp.launch)),
+            Phase::Landing(t0) => (&sp.land, frame(t0, &sp.land)),
+            Phase::Idle => (
+                &sp.idle,
+                (t * sp.idle.layout.fps) as usize % sp.idle.layout.frames,
+            ),
+            Phase::Airborne => {
+                if !self.flying {
+                    bob = 2.0 * (t * 2.6).sin();
+                }
+                // nearest of the pre-rotated headings; the thrust frame cycles with time
+                let col = ((self.angle.rem_euclid(TAU) / TAU * sp.headings as f32).round()
+                    as usize)
+                    % sp.headings;
+                let row = (t * sp.flight.layout.fps) as usize % 3;
+                (&sp.flight, row * sp.headings + col)
+            }
         };
+        let (ox, oy) = sheet.origin(idx);
+        let (sw, sh) = sheet.size();
 
         div()
             .id("pet")
@@ -263,24 +453,40 @@ impl Render for Pet {
                 }),
             )
             .child(
-                img(self.atlas.clone())
+                img(sheet.image.clone())
                     .absolute()
-                    .left(px(-(col as f32) * SIZE))
-                    .top(px(-(row as f32) * SIZE + bob))
-                    .w(px(ANGLES as f32 * SIZE))
-                    .h(px(ROWS as f32 * SIZE))
+                    .left(px(-ox))
+                    .top(px(-oy + bob))
+                    .w(px(sw))
+                    .h(px(sh))
                     .object_fit(ObjectFit::Fill),
             )
             .children((self.unread > 0).then(|| {
                 div()
                     .absolute()
-                    .top(px(14.0))
-                    .right(px(24.0))
+                    .top(px(22.0))
+                    .right(px(40.0))
                     .size(px(13.0))
                     .rounded_full()
                     .bg(rgb(0xE8454B))
                     .border_2()
                     .border_color(rgb(0xFFFFFF))
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_matches_the_sprite_cell() {
+        assert_eq!(Sprites::load().idle.layout.cell, SIZE);
+    }
+
+    #[test]
+    fn heading_wraps_the_short_way() {
+        assert!((wrap(3.0 * PI) - PI).abs() < 1e-4 || (wrap(3.0 * PI) + PI).abs() < 1e-4);
+        assert!((wrap(0.2 - TAU + 0.1) - 0.3).abs() < 1e-4);
     }
 }

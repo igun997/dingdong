@@ -127,7 +127,8 @@ they see it. Then clear the test event: `curl -s -X POST http://127.0.0.1:7878/a
 **Island options (ask once, then apply):** between notifications the island either shows a small rocket pet on
 the desktop or hides in the tray. Ask which the user prefers (default: pet) and whether the pet should fly to
 where notifications appear. Apply with `dingdong-island set standby pet|tray`, `dingdong-island set fly on|off`,
-`dingdong-island set sound on|off` (`dingdong-island status` shows them; a running island applies changes within
+`dingdong-island set sound on|off`, `dingdong-island set fx on|off` (the rocket's build / launch / landing animations) and
+`dingdong-island set fire on|off` (on-fire mode: a burst of notifications sets the whole screen ablaze with explosions) (`dingdong-island status` shows them; a running island applies changes within
 two seconds). Tell the user: resting the pointer on a notification dismisses it (it stays unread in the tray menu),
 the pet can be dragged anywhere, and the same switches are in the tray menu. On Wayland the pet cannot fly.
 

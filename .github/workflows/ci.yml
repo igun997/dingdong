@@ -51,4 +51,7 @@ jobs:
         with:
           node-version: 22
       - run: node assets/studio/script/gen-dingdong.mjs
-      - run: git diff --exit-code -- assets/studio/public/projects/dingdong crates/island/assets
+      - run: git diff --exit-code -- assets/studio/public/projects/dingdong crates/island/assets/*.json
+      # sprite sheets: the layout manifest must match what the generator makes (PNG bytes depend on zlib)
+      - run: node assets/fx/gen.js
+      - run: git diff --exit-code -- crates/island/assets/sprites.json

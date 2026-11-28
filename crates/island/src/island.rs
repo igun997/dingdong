@@ -1,4 +1,8 @@
-use std::time::{Duration, Instant};
+use std::{
+    collections::VecDeque,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use async_channel::Sender;
 use dingdong_core::{Event, Source};
@@ -10,17 +14,20 @@ use gpui::{
 
 use crate::{
     feed::{self, Msg, RECENT},
+    fx::{self, FireFx},
     icon::{self, Icons},
     pet::{self, Evt as PetEvt, Pet},
     placement::{Input, Placer},
     settings::{Settings, Standby},
-    sound::Sounds,
+    sound::{Fx as SoundFx, Sounds},
     spring::Spring,
+    sprites::Sprites,
     tray::{self, Cmd, Item, Tray},
 };
 
 pub const WIN_W: f32 = 440.0;
-pub const WIN_H: f32 = 96.0;
+/// Tall enough for the notification list; the window is click-through outside the pill.
+pub const WIN_H: f32 = 300.0;
 pub const TOP_MARGIN: f32 = 8.0;
 
 const IDLE_W: f32 = 84.0;
@@ -28,6 +35,15 @@ const IDLE_H: f32 = 30.0;
 const EXP_W: f32 = 400.0;
 const EXP_H: f32 = 76.0;
 const EXP_RADIUS: f32 = 28.0;
+const LIST_RADIUS: f32 = 22.0;
+/// The list shows at most this many rows (the rest is a "+N more" line), so it never overflows.
+const MAX_ROWS: usize = 5;
+const ROW_H: f32 = 46.0;
+const HEAD_H: f32 = 36.0;
+const FOOT_H: f32 = 26.0;
+const QUEUE_CAP: usize = 20;
+/// Room kept free at the bottom of the screen for a panel.
+const PANEL_ROOM: f32 = 44.0;
 
 const SHOW_FOR: Duration = Duration::from_secs(6);
 const HOVER_LINGER: Duration = Duration::from_millis(1500);
@@ -40,6 +56,10 @@ const ICON_SIZE: f32 = 56.0;
 const LANDING_TIMEOUT: Duration = Duration::from_millis(2500);
 const MIN_SOUND_GAP: Duration = Duration::from_millis(1500);
 const SETTINGS_POLL: Duration = Duration::from_secs(2);
+/// This many notifications within `BURST_WINDOW` set the screen on fire.
+const BURST_N: usize = 6;
+const BURST_WINDOW: Duration = Duration::from_secs(5);
+const MIN_BOOM_GAP: Duration = Duration::from_millis(280);
 
 /// A notification waiting to be shown.
 struct Shown {
@@ -56,7 +76,11 @@ pub struct Island {
     /// Newest first.
     recent: Vec<Event>,
     current: Option<Event>,
+    /// Notifications on screen right now, newest first; two or more are shown as a list.
+    queue: Vec<Event>,
     pending: Option<Shown>,
+    /// Events that arrived while the pet was still flying in.
+    held: Vec<Event>,
     pending_task: Option<Task<()>>,
     unread: usize,
     expanded: bool,
@@ -65,6 +89,8 @@ pub struct Island {
     show: Spring,
     /// 0 = idle pill, 1 = expanded card. Underdamped: overshoots like the iOS island.
     expand: Spring,
+    /// Height of the expanded pill: one card, or the list.
+    exp_h: Spring,
     last_frame: Option<Instant>,
     collapse_task: Option<Task<()>>,
     hover_task: Option<Task<()>>,
@@ -75,9 +101,17 @@ pub struct Island {
     sounds: Option<Sounds>,
     last_sound: Option<Instant>,
     placer: Placer,
-    input_on: bool,
+    scale: f32,
+    input_state: Input,
+    sprites: Arc<Sprites>,
     pet: Option<WindowHandle<Pet>>,
     pet_tx: Sender<PetEvt>,
+    /// One overlay per display: the fire covers every screen, wherever the pet and island are.
+    fire: Vec<WindowHandle<FireFx>>,
+    fire_left: usize,
+    fx_tx: Sender<fx::Evt>,
+    burst: VecDeque<Instant>,
+    last_boom: Option<Instant>,
     _tasks: Vec<Task<()>>,
 }
 
@@ -106,7 +140,7 @@ fn clip(s: &str, max: usize) -> String {
 }
 
 impl Island {
-    pub fn new(api: String, placer: Placer, cx: &mut Context<Self>) -> Self {
+    pub fn new(api: String, placer: Placer, scale: f32, cx: &mut Context<Self>) -> Self {
         let settings = Settings::load();
         let screen = cx.primary_display().map_or_else(
             || Bounds::new(point(px(0.0), px(0.0)), size(px(1366.0), px(768.0))),
@@ -146,6 +180,15 @@ impl Island {
             }
         });
 
+        let (fx_tx, fx_rx) = async_channel::unbounded();
+        let fx_task = cx.spawn(async move |this, cx| {
+            while let Ok(e) = fx_rx.recv().await {
+                if this.update(cx, |s, cx| s.on_fx(e, cx)).is_err() {
+                    break;
+                }
+            }
+        });
+
         // Settings can also be changed from the command line (`dingdong-island set ...`).
         let reload_task = cx.spawn(async move |this, cx| {
             loop {
@@ -162,13 +205,16 @@ impl Island {
             screen,
             recent: Vec::new(),
             current: None,
+            queue: Vec::new(),
             pending: None,
+            held: Vec::new(),
             pending_task: None,
             unread: 0,
             expanded: false,
             peek: false,
             show: Spring::new(0.0, 420.0, 0.8),
             expand: Spring::new(0.0, 360.0, 0.62),
+            exp_h: Spring::new(EXP_H, 300.0, 0.85),
             last_frame: None,
             collapse_task: None,
             hover_task: None,
@@ -178,10 +224,17 @@ impl Island {
             sounds: Sounds::new(),
             last_sound: None,
             placer,
-            input_on: true,
+            scale,
+            input_state: Input::Full,
+            sprites: Arc::new(Sprites::load()),
             pet: None,
             pet_tx,
-            _tasks: vec![feed_task, tray_task, pet_task, reload_task],
+            fire: Vec::new(),
+            fire_left: 0,
+            fx_tx,
+            burst: VecDeque::new(),
+            last_boom: None,
+            _tasks: vec![feed_task, tray_task, pet_task, fx_task, reload_task],
         }
     }
 
@@ -198,13 +251,17 @@ impl Island {
 
     fn home(&self) -> (i32, i32) {
         let s = &self.screen;
-        match (self.settings.pet_x, self.settings.pet_y) {
-            (Some(x), Some(y)) => (x, y),
-            _ => (
-                (f32::from(s.origin.x) + f32::from(s.size.width) - pet::SIZE - 24.0) as i32,
-                (f32::from(s.origin.y) + f32::from(s.size.height) - pet::SIZE - 72.0) as i32,
-            ),
-        }
+        let (sx, sy) = (f32::from(s.origin.x), f32::from(s.origin.y));
+        let (sw, sh) = (f32::from(s.size.width), f32::from(s.size.height));
+        let (x, y) = match (self.settings.pet_x, self.settings.pet_y) {
+            (Some(x), Some(y)) => (x as f32, y as f32),
+            _ => (sx + sw - pet::SIZE - 24.0, sy + sh - pet::SIZE - 72.0),
+        };
+        // keep it fully on screen and clear of a bottom panel, whatever was saved
+        (
+            x.clamp(sx, (sx + sw - pet::SIZE).max(sx)) as i32,
+            y.clamp(sy, (sy + sh - pet::SIZE - PANEL_ROOM).max(sy)) as i32,
+        )
     }
 
     /// Beside the left edge of the card, where the island will appear.
@@ -224,6 +281,8 @@ impl Island {
         }
         let (x, y) = self.home();
         let tx = self.pet_tx.clone();
+        let sprites = Arc::clone(&self.sprites);
+        let fx = self.settings.rocket_fx;
         let bounds = Bounds::new(
             point(px(x as f32), px(y as f32)),
             size(px(pet::SIZE), px(pet::SIZE)),
@@ -247,7 +306,20 @@ impl Island {
                 let s = window.scale_factor();
                 let placer =
                     Placer::start("dingdong-pet", (x as f32 * s) as i32, (y as f32 * s) as i32);
-                cx.new(|cx| Pet::new(x, y, tx, placer, window, cx))
+                cx.new(|cx| {
+                    Pet::new(
+                        pet::Setup {
+                            x,
+                            y,
+                            fx,
+                            sprites,
+                            tx,
+                            placer,
+                        },
+                        window,
+                        cx,
+                    )
+                })
             },
         );
         match opened {
@@ -275,7 +347,9 @@ impl Island {
     fn go_home(&mut self, cx: &mut Context<Self>) {
         if self.pending.is_none() {
             let (x, y) = self.home();
-            self.pet_fly((x as f32, y as f32), false, cx);
+            if let Some(h) = &self.pet {
+                let _ = h.update(cx, |p, _, cx| p.go_home(x as f32, y as f32, cx));
+            }
         }
     }
 
@@ -293,7 +367,114 @@ impl Island {
                 self.settings.save();
             }
             PetEvt::Clicked => self.on_tray(Cmd::Peek, cx),
+            PetEvt::Launched => self.play_effect(SoundFx::Launch),
         }
+    }
+
+    fn play_effect(&mut self, k: SoundFx) {
+        if self.settings.muted {
+            return;
+        }
+        if k == SoundFx::Boom {
+            if self.last_boom.is_some_and(|t| t.elapsed() < MIN_BOOM_GAP) {
+                return;
+            }
+            self.last_boom = Some(Instant::now());
+        }
+        if let Some(s) = &self.sounds {
+            s.play_fx(k);
+        }
+    }
+
+    // ---- on fire ----------------------------------------------------------------
+
+    fn on_fx(&mut self, e: fx::Evt, _cx: &mut Context<Self>) {
+        match e {
+            fx::Evt::Boom => self.play_effect(SoundFx::Boom),
+            fx::Evt::Done => {
+                self.fire_left = self.fire_left.saturating_sub(1);
+                if self.fire_left == 0 {
+                    self.fire.clear();
+                }
+            }
+        }
+    }
+
+    /// A burst of notifications sets the screen on fire; while it goes on, it keeps burning.
+    fn note_burst(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        self.burst.push_back(now);
+        while self
+            .burst
+            .front()
+            .is_some_and(|t| now.duration_since(*t) > BURST_WINDOW)
+        {
+            self.burst.pop_front();
+        }
+        if !self.settings.fire {
+            return;
+        }
+        if !self.fire.is_empty() {
+            for h in &self.fire {
+                let _ = h.update(cx, |f, _, _| f.extend());
+            }
+        } else if self.burst.len() >= BURST_N {
+            self.start_fire(cx);
+        }
+    }
+
+    /// Open a click-through overlay over every display.
+    fn start_fire(&mut self, cx: &mut Context<Self>) {
+        let screens: Vec<Bounds<Pixels>> = cx.displays().iter().map(|d| d.bounds()).collect();
+        let screens = if screens.is_empty() {
+            vec![self.screen]
+        } else {
+            screens
+        };
+        for (n, screen) in screens.into_iter().enumerate() {
+            let sprites = Arc::clone(&self.sprites);
+            let tx = self.fx_tx.clone();
+            let (x, y) = (f32::from(screen.origin.x), f32::from(screen.origin.y));
+            let dims = (f32::from(screen.size.width), f32::from(screen.size.height));
+            // one class per display, so each placer finds its own window
+            let class = format!("dingdong-fx-{n}");
+            let opened = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(screen)),
+                    titlebar: None,
+                    focus: false,
+                    show: true,
+                    kind: WindowKind::PopUp,
+                    is_movable: false,
+                    is_resizable: false,
+                    is_minimizable: false,
+                    window_background: WindowBackgroundAppearance::Transparent,
+                    window_decorations: Some(WindowDecorations::Client),
+                    app_id: Some(class.clone()),
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    let s = window.scale_factor();
+                    let placer = Placer::start(class, (x * s) as i32, (y * s) as i32);
+                    placer.set_input(Input::Off); // never in the way
+                    cx.new(|_| FireFx::new(sprites, tx, dims, 0x9E37_79B9 ^ (n as u32 * 7919)))
+                },
+            );
+            match opened {
+                Ok(h) => {
+                    self.fire.push(h);
+                    self.fire_left += 1;
+                }
+                Err(e) => eprintln!("dingdong-island: cannot open the fire window: {e}"),
+            }
+        }
+    }
+
+    fn stop_fire(&mut self, cx: &mut Context<Self>) {
+        for h in std::mem::take(&mut self.fire) {
+            let _ = h.update(cx, |_, window, _| window.remove_window());
+        }
+        self.fire_left = 0;
     }
 
     // ---- events ---------------------------------------------------------------
@@ -318,6 +499,7 @@ impl Island {
                 self.recent.truncate(RECENT);
                 self.sync_tray();
                 self.sync_pet(cx);
+                self.note_burst(cx);
                 self.announce(
                     Shown {
                         ev,
@@ -337,7 +519,9 @@ impl Island {
             self.show_card(s, cx);
             return;
         }
-        self.pending = Some(s);
+        if let Some(old) = self.pending.replace(s) {
+            self.held.push(old.ev);
+        }
         self.pet_fly(self.dock(), true, cx);
         self.pending_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(LANDING_TIMEOUT).await;
@@ -347,6 +531,21 @@ impl Island {
 
     fn show_card(&mut self, s: Shown, cx: &mut Context<Self>) {
         let outcome = s.ev.outcome();
+        if s.peek {
+            self.queue = vec![s.ev.clone()];
+        } else {
+            // newest first; whatever arrived while the pet was flying in goes right behind it
+            let mut q = vec![s.ev.clone()];
+            q.extend(std::mem::take(&mut self.held).into_iter().rev());
+            q.extend(std::mem::take(&mut self.queue));
+            let mut seen = std::collections::HashSet::new();
+            q.retain(|e| seen.insert(e.id));
+            q.truncate(QUEUE_CAP);
+            self.queue = q;
+        }
+        if self.list_mode() {
+            self.hover_task = None;
+        }
         self.current = Some(s.ev);
         self.peek = s.peek;
         self.restart_icon();
@@ -355,6 +554,10 @@ impl Island {
         if s.sound {
             self.play_sound(outcome);
         }
+    }
+
+    fn list_mode(&self) -> bool {
+        self.queue.len() >= 2
     }
 
     fn play_sound(&mut self, outcome: dingdong_core::Outcome) {
@@ -369,24 +572,29 @@ impl Island {
     }
 
     fn mark_read(&mut self, id: i64, cx: &mut Context<Self>) {
-        let was_unread = self
-            .recent
+        self.mark_many(&[id], cx);
+    }
+
+    fn mark_many(&mut self, ids: &[i64], cx: &mut Context<Self>) {
+        let newly: Vec<i64> = ids
             .iter()
-            .find(|e| e.id == id)
-            .is_some_and(|e| !e.read);
+            .copied()
+            .filter(|id| self.recent.iter().any(|e| e.id == *id && !e.read))
+            .collect();
         for e in self
             .recent
             .iter_mut()
             .chain(self.current.iter_mut())
-            .filter(|e| e.id == id)
+            .chain(self.queue.iter_mut())
+            .filter(|e| ids.contains(&e.id))
         {
             e.read = true;
         }
-        if was_unread {
-            self.unread = self.unread.saturating_sub(1);
+        if !newly.is_empty() {
+            self.unread = self.unread.saturating_sub(newly.len());
             let api = self.api.clone();
             cx.background_executor()
-                .spawn(async move { feed::mark_read(&api, &[id]) })
+                .spawn(async move { feed::mark_read(&api, &newly) })
                 .detach();
         }
         self.retarget(cx);
@@ -400,13 +608,9 @@ impl Island {
         if new == self.settings {
             return;
         }
-        let (standby, fly, muted) = (new.standby, new.fly, new.muted);
-        let changed = (standby, fly, muted)
-            != (
-                self.settings.standby,
-                self.settings.fly,
-                self.settings.muted,
-            );
+        let flags = |s: &Settings| (s.standby, s.fly, s.muted, s.rocket_fx, s.fire);
+        let standby = new.standby;
+        let changed = flags(&new) != flags(&self.settings);
         // keep the pet position we know (a drag may not have been saved yet)
         let (px, py) = (self.settings.pet_x, self.settings.pet_y);
         self.settings = Settings {
@@ -425,8 +629,20 @@ impl Island {
                 self.close_pet(cx);
             }
         }
+        self.apply_fx(cx);
+        if !self.settings.fire {
+            self.stop_fire(cx);
+        }
         self.retarget(cx);
         self.sync_tray();
+    }
+
+    /// Tell the pet whether the build / launch / landing sequences are on.
+    fn apply_fx(&self, cx: &mut Context<Self>) {
+        if let Some(h) = &self.pet {
+            let on = self.settings.rocket_fx;
+            let _ = h.update(cx, |p, _, _| p.set_fx(on));
+        }
     }
 
     fn on_tray(&mut self, c: Cmd, cx: &mut Context<Self>) {
@@ -483,6 +699,20 @@ impl Island {
                 self.settings.save();
                 self.sync_tray();
             }
+            Cmd::ToggleFx => {
+                self.settings.rocket_fx = !self.settings.rocket_fx;
+                self.settings.save();
+                self.apply_fx(cx);
+                self.sync_tray();
+            }
+            Cmd::ToggleFire => {
+                self.settings.fire = !self.settings.fire;
+                self.settings.save();
+                if !self.settings.fire {
+                    self.stop_fire(cx);
+                }
+                self.sync_tray();
+            }
             Cmd::SetStandby(s) => {
                 self.settings.standby = s;
                 self.settings.save();
@@ -506,6 +736,8 @@ impl Island {
         t.set(tray::State {
             standby: self.settings.standby,
             fly: self.settings.fly,
+            rocket_fx: self.settings.rocket_fx,
+            fire: self.settings.fire,
             unread: self.unread,
             items: self
                 .recent
@@ -540,6 +772,10 @@ impl Island {
             self.placer.pin();
         }
         let collapsed = !expanded && self.expanded;
+        if !expanded {
+            self.queue.clear();
+            self.held.clear();
+        }
         self.expanded = expanded;
         self.retarget(cx);
         if collapsed {
@@ -552,21 +788,50 @@ impl Island {
         self.tray.is_none() && self.settings.standby == Standby::Tray && self.unread > 0
     }
 
+    /// Height the expanded pill wants: one card, or header + at most `MAX_ROWS` rows (+ a footer).
+    fn target_h(&self) -> f32 {
+        let n = self.queue.len();
+        if n < 2 {
+            return EXP_H;
+        }
+        let footer = if n > MAX_ROWS { FOOT_H } else { 0.0 };
+        HEAD_H + n.min(MAX_ROWS) as f32 * ROW_H + footer + 8.0
+    }
+
     fn retarget(&mut self, cx: &mut Context<Self>) {
         let visible = self.expanded || self.idle_pill();
         self.expand.target = if self.expanded { 1.0 } else { 0.0 };
         self.show.target = if visible { 1.0 } else { 0.0 };
+        if self.expanded {
+            self.exp_h.target = self.target_h();
+        }
         self.update_input();
         cx.notify();
     }
 
-    /// The transparent canvas takes clicks only while something is drawn on it.
+    /// The transparent canvas takes clicks only where the pill is (with room for the spring's overshoot).
     fn update_input(&mut self) {
-        let want = self.expanded || self.idle_pill();
-        if want != self.input_on {
-            self.input_on = want;
-            self.placer
-                .set_input(if want { Input::Full } else { Input::Off });
+        let s = self.scale;
+        let want = if self.expanded {
+            Input::Rect {
+                x: ((WIN_W - EXP_W) / 2.0 * s) as i16,
+                y: 0,
+                w: (EXP_W * s) as u16,
+                h: ((self.target_h() + 14.0).min(WIN_H) * s) as u16,
+            }
+        } else if self.idle_pill() {
+            Input::Rect {
+                x: ((WIN_W - IDLE_W) / 2.0 * s) as i16,
+                y: 0,
+                w: (IDLE_W * s) as u16,
+                h: (IDLE_H * s) as u16,
+            }
+        } else {
+            Input::Off
+        };
+        if want != self.input_state {
+            self.input_state = want;
+            self.placer.set_input(want);
         }
     }
 
@@ -582,6 +847,37 @@ impl Island {
         self.collapse_task = None;
         self.hover_task = None;
         self.set_expanded(false, cx);
+    }
+
+    fn close_row(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.mark_read(id, cx);
+        self.queue.retain(|e| e.id != id);
+        match self.queue.first() {
+            None => self.dismiss(cx),
+            Some(e) => {
+                self.current = Some(e.clone());
+                self.retarget(cx);
+            }
+        }
+    }
+
+    fn open_row(&mut self, id: i64, cx: &mut Context<Self>) {
+        if let Some(url) = self
+            .queue
+            .iter()
+            .find(|e| e.id == id)
+            .and_then(|e| e.url.clone())
+        {
+            cx.open_url(&url);
+        }
+        self.close_row(id, cx);
+    }
+
+    /// Mark everything in the list read and close it.
+    fn clear_all(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<i64> = self.queue.iter().map(|e| e.id).collect();
+        self.mark_many(&ids, cx);
+        self.dismiss(cx);
     }
 
     fn on_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -604,7 +900,7 @@ impl Island {
     fn on_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
         if hovered {
             self.collapse_task = None;
-            if !self.expanded || self.peek {
+            if !self.expanded || self.peek || self.list_mode() {
                 return;
             }
             self.hover_task = Some(cx.spawn(async move |this, cx| {
@@ -626,7 +922,7 @@ impl Island {
             .last_frame
             .map_or(0.0, |t| now.duration_since(t).as_secs_f32())
             .min(1.0 / 30.0);
-        let moving = self.show.step(dt) | self.expand.step(dt);
+        let moving = self.show.step(dt) | self.expand.step(dt) | self.exp_h.step(dt);
         if moving {
             self.last_frame = Some(now);
             window.request_animation_frame();
@@ -672,8 +968,11 @@ impl Render for Island {
         let base_w = IDLE_W * show;
         let base_h = IDLE_H * show;
         let w = (base_w + (EXP_W - base_w) * e).max(0.0);
-        let h = (base_h + (EXP_H - base_h) * e).max(0.0);
-        let radius = (IDLE_H / 2.0 + (EXP_RADIUS - IDLE_H / 2.0) * e)
+        let exp_h = self.exp_h.x;
+        let h = (base_h + (exp_h - base_h) * e).max(0.0);
+        let list = self.list_mode();
+        let exp_radius = if list { LIST_RADIUS } else { EXP_RADIUS };
+        let radius = (IDLE_H / 2.0 + (exp_radius - IDLE_H / 2.0) * e)
             .max(0.0)
             .min(w.min(h) / 2.0);
 
@@ -707,79 +1006,227 @@ impl Render for Island {
                     .child(count),
             );
 
-        let card = self.current.as_ref().zip(icon_ops).map(|(ev, ops)| {
-            let meta = [ev.repo.as_deref(), ev.actor.as_deref()]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" · ");
+        let card = self
+            .current
+            .as_ref()
+            .zip(icon_ops)
+            .filter(|_| !list)
+            .map(|(ev, ops)| {
+                let meta = [ev.repo.as_deref(), ev.actor.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(px(EXP_W))
+                    .h(px(EXP_H))
+                    .px(px(14.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .opacity(card_opacity)
+                    .child(icon::element(ops, ICON_SIZE))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xFFFFFF))
+                                    .child(ev.title.clone()),
+                            )
+                            .children(ev.body.clone().map(|b| {
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(0xC4C4C8))
+                                    .child(b)
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(6.0))
+                                    .text_size(px(11.0))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(source_color(ev.source)))
+                                            .child(source_label(ev.source)),
+                                    )
+                                    .child(div().truncate().text_color(rgb(0x8E8E93)).child(meta)),
+                            ),
+                    )
+            });
+
+        let list_view = if list {
+            Some(self.list_view(exp_h, card_opacity, &*cx))
+        } else {
+            None
+        };
+
+        let pill = div()
+            .id("pill")
+            .relative()
+            .w(px(w))
+            .h(px(h))
+            .rounded(px(radius))
+            .bg(rgb(0x000000))
+            .border_1()
+            .border_color(rgba(0xFFFFFF1A))
+            .overflow_hidden()
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.on_hover(*hovered, cx)))
+            .child(idle)
+            .children(card)
+            .children(list_view);
+        // A single card is one big click target; in the list every row and button has its own.
+        root.child(if list {
+            pill
+        } else {
+            pill.cursor_pointer().on_click(cx.listener(Self::on_click))
+        })
+    }
+}
+
+impl Island {
+    /// Several notifications at once: a header (count, clear all, hide), up to `MAX_ROWS` rows each
+    /// with its own close button, and a "+N more" line. Fixed row height, titles truncated.
+    fn list_view(&self, height: f32, opacity: f32, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let n = self.queue.len();
+        let button = |id: &'static str, label: &'static str, wide: bool| {
             div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .w(px(EXP_W))
-                .h(px(EXP_H))
+                .id(id)
+                .flex_none()
+                .h(px(24.0))
+                .min_w(px(24.0))
+                .px(px(if wide { 10.0 } else { 0.0 }))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.0))
+                .text_color(rgb(0xC4C4C8))
+                .bg(rgba(0xFFFFFF14))
+                .cursor_pointer()
+                .hover(|st| st.bg(rgba(0xFFFFFF2E)).text_color(rgb(0xFFFFFF)))
+                .child(label)
+        };
+        let header = div()
+            .w_full()
+            .h(px(HEAD_H))
+            .px(px(14.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(0xFFFFFF))
+                    .child(format!("{n} notifications")),
+            )
+            .child(
+                button("clear", "Clear all", true).on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.clear_all(cx);
+                })),
+            )
+            .child(
+                button("hide", "×", false).on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.dismiss(cx);
+                })),
+            );
+
+        let rows = self.queue.iter().take(MAX_ROWS).map(|ev| {
+            let id = ev.id;
+            let dot = match ev.outcome() {
+                dingdong_core::Outcome::Success => 0x30D173,
+                dingdong_core::Outcome::Failure => 0xFF4545,
+                dingdong_core::Outcome::Info => source_color(ev.source),
+            };
+            // second line: what happened (commit message, issue title...), else where
+            let meta = format!(
+                "{} · {}",
+                source_label(ev.source),
+                ev.body.as_deref().or(ev.repo.as_deref()).unwrap_or("")
+            );
+            div()
+                .id(("row", id as usize))
+                .w_full()
+                .h(px(ROW_H))
                 .px(px(14.0))
                 .flex()
                 .items_center()
                 .gap(px(10.0))
-                .opacity(card_opacity)
-                .child(icon::element(ops, ICON_SIZE))
+                .cursor_pointer()
+                .hover(|st| st.bg(rgba(0xFFFFFF10)))
+                .on_click(cx.listener(move |this, _, _, cx| this.open_row(id, cx)))
+                .child(div().flex_none().size(px(8.0)).rounded_full().bg(rgb(dot)))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap(px(1.0))
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(14.0))
+                                .text_size(px(13.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(0xFFFFFF))
                                 .child(ev.title.clone()),
                         )
-                        .children(ev.body.clone().map(|b| {
-                            div()
-                                .truncate()
-                                .text_size(px(12.0))
-                                .text_color(rgb(0xC4C4C8))
-                                .child(b)
-                        }))
                         .child(
                             div()
-                                .flex()
-                                .gap(px(6.0))
+                                .truncate()
                                 .text_size(px(11.0))
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(source_color(ev.source)))
-                                        .child(source_label(ev.source)),
-                                )
-                                .child(div().truncate().text_color(rgb(0x8E8E93)).child(meta)),
+                                .text_color(rgb(0x8E8E93))
+                                .child(meta),
                         ),
+                )
+                .child(
+                    button("close", "×", false)
+                        .id(("close", id as usize))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.close_row(id, cx);
+                        })),
                 )
         });
 
-        root.child(
-            div()
-                .id("pill")
-                .relative()
-                .w(px(w))
-                .h(px(h))
-                .rounded(px(radius))
-                .bg(rgb(0x000000))
-                .border_1()
-                .border_color(rgba(0xFFFFFF1A))
-                .overflow_hidden()
-                .cursor_pointer()
-                .on_click(cx.listener(Self::on_click))
-                .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.on_hover(*hovered, cx)))
-                .child(idle)
-                .children(card),
-        )
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w(px(EXP_W))
+            .h(px(height))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .opacity(opacity)
+            .child(header)
+            .children(rows)
+            .children((n > MAX_ROWS).then(|| {
+                div()
+                    .w_full()
+                    .h(px(FOOT_H))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(11.0))
+                    .text_color(rgb(0x8E8E93))
+                    .child(format!("+{} more", n - MAX_ROWS))
+            }))
     }
 }

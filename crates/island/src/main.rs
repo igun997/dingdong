@@ -1,4 +1,5 @@
 mod feed;
+mod fx;
 mod icon;
 mod island;
 mod pet;
@@ -7,6 +8,7 @@ mod raster;
 mod settings;
 mod sound;
 mod spring;
+mod sprites;
 mod tray;
 
 use gpui::{
@@ -19,6 +21,8 @@ dingdong-island status     show the settings
 dingdong-island set standby pet|tray   rocket pet on the desktop, or hide in the tray
 dingdong-island set fly on|off         pet flies to where notifications appear
 dingdong-island set sound on|off       notification sounds
+dingdong-island set fx on|off          rocket construction / launch / landing animations
+dingdong-island set fire on|off        on-fire mode: explosions across the screen on a burst
 (a running island picks the change up within two seconds)";
 
 /// Tiny settings CLI, so the island is controllable on desktops without a usable tray.
@@ -31,14 +35,16 @@ fn cli(args: &[String]) -> Option<i32> {
         [] => return None,
         ["status"] => {
             println!(
-                "standby: {}\nfly: {}\nsound: {}",
+                "standby: {}\nfly: {}\nsound: {}\nfx: {}\nfire: {}",
                 if s.standby == Standby::Pet {
                     "pet"
                 } else {
                     "tray"
                 },
                 if s.fly { "on" } else { "off" },
-                if s.muted { "off" } else { "on" }
+                if s.muted { "off" } else { "on" },
+                if s.rocket_fx { "on" } else { "off" },
+                if s.fire { "on" } else { "off" }
             );
             return Some(0);
         }
@@ -51,6 +57,8 @@ fn cli(args: &[String]) -> Option<i32> {
         }
         ["set", "fly", v @ ("on" | "off")] => s.fly = *v == "on",
         ["set", "sound", v @ ("on" | "off")] => s.muted = *v == "off",
+        ["set", "fx", v @ ("on" | "off")] => s.rocket_fx = *v == "on",
+        ["set", "fire", v @ ("on" | "off")] => s.fire = *v == "on",
         _ => {
             eprintln!("{USAGE}");
             return Some(2);
@@ -99,7 +107,7 @@ fn main() {
                         (f32::from(bounds.origin.x) * s) as i32,
                         (f32::from(bounds.origin.y) * s) as i32,
                     );
-                    cx.new(|cx| island::Island::new(api, placer, cx))
+                    cx.new(|cx| island::Island::new(api, placer, s, cx))
                 },
             )
             .expect("open island window");

@@ -16,6 +16,8 @@ pub enum Cmd {
     ToggleMute,
     SetStandby(Standby),
     ToggleFly,
+    ToggleFx,
+    ToggleFire,
     Quit,
 }
 
@@ -30,6 +32,8 @@ pub struct Item {
 pub struct State {
     pub standby: Standby,
     pub fly: bool,
+    pub rocket_fx: bool,
+    pub fire: bool,
     pub unread: usize,
     /// Newest first.
     pub items: Vec<Item>,
@@ -44,6 +48,8 @@ impl Default for State {
         Self {
             standby: s.standby,
             fly: s.fly,
+            rocket_fx: s.rocket_fx,
+            fire: s.fire,
             unread: 0,
             items: Vec::new(),
             muted: s.muted,
@@ -271,6 +277,31 @@ mod imp {
                     activate: Box::new(|t: &mut Self| {
                         t.state.fly = !t.state.fly;
                         t.send(Cmd::ToggleFly);
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            );
+            m.push(
+                CheckmarkItem {
+                    label: "Rocket build and launch animations".into(),
+                    enabled: pet,
+                    checked: self.state.rocket_fx,
+                    activate: Box::new(|t: &mut Self| {
+                        t.state.rocket_fx = !t.state.rocket_fx;
+                        t.send(Cmd::ToggleFx);
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            );
+            m.push(
+                CheckmarkItem {
+                    label: "On-fire mode (many notifications)".into(),
+                    checked: self.state.fire,
+                    activate: Box::new(|t: &mut Self| {
+                        t.state.fire = !t.state.fire;
+                        t.send(Cmd::ToggleFire);
                     }),
                     ..Default::default()
                 }

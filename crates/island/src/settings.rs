@@ -20,6 +20,10 @@ pub struct Settings {
     /// Pet mode: the rocket flies to where the island appears before a notification shows.
     pub fly: bool,
     pub muted: bool,
+    /// The rocket's construction, launch and landing animations (off: it just flies).
+    pub rocket_fx: bool,
+    /// "On fire" mode: a burst of notifications sets the screen ablaze with explosions.
+    pub fire: bool,
     /// Where the pet rests (top-left of its window, logical pixels); `None` = bottom-right corner.
     pub pet_x: Option<i32>,
     pub pet_y: Option<i32>,
@@ -31,6 +35,8 @@ impl Default for Settings {
             standby: Standby::Pet,
             fly: true,
             muted: false,
+            rocket_fx: true,
+            fire: true,
             pet_x: None,
             pet_y: None,
         }
@@ -81,7 +87,7 @@ mod tests {
     fn partial_and_garbage_files_fall_back_per_field() {
         let s: Settings = serde_json::from_str(r#"{"standby":"tray","muted":true}"#).unwrap();
         assert_eq!(s.standby, Standby::Tray);
-        assert!(s.muted && s.fly && s.pet_x.is_none());
+        assert!(s.muted && s.fly && s.rocket_fx && s.fire && s.pet_x.is_none());
         assert!(serde_json::from_str::<Settings>("{ nope").is_err());
         let rt: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(rt, s);

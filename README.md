@@ -97,9 +97,17 @@ rocket pet on the desktop or hidden in the tray (your choice, below).
 - **Resting the pointer on a notification dismisses it** (after 0.3 s). It stays unread: the tray
   menu lists the last 10 events (click one: open it and mark it read), and the pet wears a red dot.
   Click a card to open its URL and mark it read.
-- **Pet mode** (default): a pixel rocket idles at the bottom-right. Drag it anywhere (the spot is
-  remembered); click it to show the latest event. When an event arrives the rocket **flies to where the
-  island appears**, the card pops open next to it, and when the card goes away the rocket flies home.
+- **Several notifications at once become a list**: a header (count, *Clear all*, hide), at most five rows
+  (the rest is "+N more", so it never overflows), each row with its own **×** and click-to-open. Hovering
+  does not dismiss a list; the buttons do. The window is click-through outside the pill.
+- **Pet mode** (default): a pixel **Falcon 9 style rocket**. When it first appears a crane builds it
+  (stage by stage, welding sparks, legs unfold, crane clears). Then it idles on its pad, venting vapor. Drag it
+  anywhere (the spot is remembered); click it to show the latest event. When an event arrives it **lifts
+  off** (ignition, billowing smoke, engine rumble), **flies to where the island appears** and hovers there
+  while the card is shown, then comes back with a landing burn, deploys its legs and touches down.
+- **On-fire mode**: six or more notifications within five seconds set the **whole screen** on fire (every
+  display, whatever the pet is doing): a wall of flames along the bottom and explosions popping up all over,
+  with sound, for as long as the burst lasts. The overlay is click-through.
 - **Tray mode**: no pet, only the tray icon (a bell, with a source-colored badge while something is
   unread). Left click shows the latest event, middle click marks everything read.
 - While nothing is shown, the island window is click-through, so it never blocks what is under it.
@@ -112,6 +120,8 @@ island applies them within two seconds):
 dingdong-island set standby pet|tray     # rocket pet on the desktop, or hide in the tray
 dingdong-island set fly on|off           # pet flies to the notification (off: card just appears)
 dingdong-island set sound on|off
+dingdong-island set fx on|off            # rocket build / launch / landing animations (off: it just flies)
+dingdong-island set fire on|off          # on-fire mode
 dingdong-island status
 ```
 
@@ -119,8 +129,9 @@ The tray menu also has "Show latest", "Mark all read" and "Quit". Sounds are syn
 `~/.cache/dingdong/` and played with `paplay` / `pw-play` / `aplay` (`DINGDONG_SOUND=0` disables).
 `DINGDONG_TRAY=0` disables the tray; with no tray host and `standby tray`, a small idle pill is kept.
 
-The pet's art is hand-drawn pixel art: `assets/pet/gen_pet.py` writes the atlas
-(`crates/island/assets/pet.png`, 16 headings x 4 flame states) the island embeds.
+The rocket and the effects are pixel art drawn in code with [Codixel](https://github.com/mankidev/codixel)'s
+pixel core (MIT, vendored in `assets/fx/vendor/codixel`): `node assets/fx/gen.js` writes the sprite sheets
+and `sprites.json` the island embeds (`crates/island/assets/`), and previews with GIFs in `assets/fx/preview/`.
 
 Known limitations (GPUI 0.2.2): there is no layer-shell/always-on-top API, so on X11 the island
 and the pet are notification-type windows and on Wayland plain windows that cannot be placed (the

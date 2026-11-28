@@ -14,6 +14,8 @@ pub enum Input {
     Off,
     /// The whole window takes pointer input.
     Full,
+    /// Only this rectangle (window coordinates, device pixels) does; the rest is click-through.
+    Rect { x: i16, y: i16, w: u16, h: u16 },
 }
 
 #[cfg(target_os = "linux")]
@@ -25,7 +27,7 @@ pub struct Placer;
 
 #[cfg(not(target_os = "linux"))]
 impl Placer {
-    pub fn start(_: &'static str, _: i32, _: i32) -> Placer {
+    pub fn start(_: impl Into<String>, _: i32, _: i32) -> Placer {
         Placer
     }
     pub fn pin(&self) {}
@@ -41,7 +43,7 @@ mod x11 {
         connection::Connection,
         protocol::{
             shape::{ConnectionExt as _, SK, SO},
-            xproto::{AtomEnum, ClipOrdering, ConfigureWindowAux, ConnectionExt as _},
+            xproto::{AtomEnum, ClipOrdering, ConfigureWindowAux, ConnectionExt as _, Rectangle},
         },
         rust_connection::RustConnection,
     };
@@ -62,11 +64,12 @@ mod x11 {
     impl Placer {
         /// Start a worker for the window of this process whose `WM_CLASS` is `class`;
         /// `(x, y)` is where its top-left belongs, in device pixels.
-        pub fn start(class: &'static str, x: i32, y: i32) -> Placer {
+        pub fn start(class: impl Into<String>, x: i32, y: i32) -> Placer {
+            let class: String = class.into();
             let (tx, rx) = mpsc::channel();
             let _ = std::thread::Builder::new()
                 .name(format!("{class}-place"))
-                .spawn(move || worker(class, x, y, &rx));
+                .spawn(move || worker(&class, x, y, &rx));
             let p = Placer { tx };
             p.pin();
             p
@@ -125,6 +128,20 @@ mod x11 {
     ) -> Result<(), Box<dyn std::error::Error>> {
         match input {
             Input::Full => conn.shape_mask(SO::SET, SK::INPUT, win, 0, 0, x11rb::NONE)?,
+            Input::Rect { x, y, w, h } => conn.shape_rectangles(
+                SO::SET,
+                SK::INPUT,
+                ClipOrdering::UNSORTED,
+                win,
+                0,
+                0,
+                &[Rectangle {
+                    x,
+                    y,
+                    width: w,
+                    height: h,
+                }],
+            )?,
             Input::Off => {
                 conn.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, win, 0, 0, &[])?
             }
