@@ -1,0 +1,16 @@
+{
+  "controls": [
+    {
+      "sid": "bgColor",
+      "label": "Background color"
+    },
+    {
+      "sid": "accent",
+      "label": "Success color"
+    },
+    {
+      "sid": "iconColor",
+      "label": "Icon color"
+    }
+  ]
+}

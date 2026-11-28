@@ -1,0 +1,16 @@
+{
+  "controls": [
+    {
+      "sid": "bgColor",
+      "label": "Background color"
+    },
+    {
+      "sid": "accent",
+      "label": "Ripple + badge color"
+    },
+    {
+      "sid": "iconColor",
+      "label": "Icon color"
+    }
+  ]
+}
