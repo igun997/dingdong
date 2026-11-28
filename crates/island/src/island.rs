@@ -9,6 +9,7 @@ use gpui::{
 use crate::{
     feed::{self, Msg},
     icon::{self, Icons},
+    placement,
     spring::Spring,
 };
 
@@ -109,6 +110,7 @@ impl Island {
     fn set_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
         if expanded && !self.expanded {
             self.restart_icon();
+            placement::repin();
         }
         self.expanded = expanded;
         self.retarget(cx);

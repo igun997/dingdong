@@ -4,16 +4,35 @@
 //! client list) and move it. No-op on other platforms and on Wayland.
 
 #[cfg(target_os = "linux")]
+static TARGET: std::sync::OnceLock<(i32, i32)> = std::sync::OnceLock::new();
+
+/// Remember where the island belongs and move it there once its window exists.
+#[cfg(target_os = "linux")]
 pub fn pin_top(x: i32, y: i32) {
+    let _ = TARGET.set((x, y));
+    repin();
+}
+
+/// Move the window to the pinned spot again (cheap; call when the card opens: some WMs recenter late).
+#[cfg(target_os = "linux")]
+pub fn repin() {
+    let Some(&(x, y)) = TARGET.get() else { return };
     std::thread::Builder::new()
         .name("dingdong-place".into())
         .spawn(move || {
-            // The WM maps the window asynchronously: poll briefly for it.
-            for _ in 0..40 {
+            // GPUI can take several seconds to map the window on a loaded machine, and the WM may
+            // recenter it right after mapping, so keep nudging for a moment once it is found.
+            let mut moved = 0;
+            for _ in 0..200 {
                 if x11::move_own_window(x, y).unwrap_or(false) {
-                    return;
+                    moved += 1;
+                    if moved >= 6 {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(50));
             }
         })
         .ok();
@@ -21,6 +40,9 @@ pub fn pin_top(x: i32, y: i32) {
 
 #[cfg(not(target_os = "linux"))]
 pub fn pin_top(_: i32, _: i32) {}
+
+#[cfg(not(target_os = "linux"))]
+pub fn repin() {}
 
 #[cfg(target_os = "linux")]
 mod x11 {
