@@ -1381,6 +1381,7 @@ dependencies = [
  "gpui",
  "serde_json",
  "ureq",
+ "x11rb",
 ]
 
 [[package]]
