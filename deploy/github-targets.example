@@ -1,0 +1,8 @@
+# Which GitHub repos dingdong listens to. Copy to ~/.config/dingdong/github-targets.
+#   repo      owner/name   one repository
+#   org       name         ONE org webhook for every current and future repo (needs org owner and
+#                          `gh auth refresh -h github.com -s admin:org_hook`)
+#   org-repos name         a webhook on each repo you administer in the org (re-checked hourly)
+repo igun997/dingdong
+# org my-company
+# org-repos another-org

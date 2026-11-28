@@ -57,7 +57,7 @@ jobs:
           mkdir "$dir"
           ext=""; [ "${{ runner.os }}" = "Windows" ] && ext=".exe"
           for b in ${{ matrix.bins }}; do cp "target/${{ matrix.target }}/release/$b$ext" "$dir/"; done
-          cp README.md LICENSE AGENT_INSTALL.md "$dir/"
+          cp README.md LICENSE AGENT_INSTALL.md "$dir/"; cp -r deploy "$dir/deploy"
           if [ "${{ runner.os }}" = "Windows" ]; then
             7z a "$dir.zip" "$dir" >/dev/null; file="$dir.zip"
           else

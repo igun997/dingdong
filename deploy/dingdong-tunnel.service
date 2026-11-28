@@ -1,0 +1,12 @@
+[Unit]
+Description=dingdong Cloudflare tunnel (+ GitHub webhook re-pointing)
+After=network-online.target dingdongd.service
+
+[Service]
+ExecStart=%h/.local/bin/dingdong-tunnel
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

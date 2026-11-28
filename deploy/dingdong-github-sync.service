@@ -1,0 +1,7 @@
+[Unit]
+Description=dingdong: make GitHub webhooks match the current tunnel URL
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/dingdong-github-sync
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin

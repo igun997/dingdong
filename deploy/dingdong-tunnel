@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# dingdong-tunnel: Cloudflare quick tunnel to the webhook port, and re-pointing of the GitHub
+# webhooks every time the tunnel gets a new URL. Run it under a supervisor (systemd Restart=always):
+# a quick tunnel gets a NEW random *.trycloudflare.com URL whenever cloudflared is restarted, and
+# this script then runs dingdong-github-sync with it.
+#
+# Exposes only the webhook listener (default 127.0.0.1:7879). Never point it at the read API.
+# env: DINGDONG_HOOK_PORT (7879)  CLOUDFLARED (cloudflared)  DINGDONG_CONFIG_DIR (~/.config/dingdong)
+set -uo pipefail
+
+CFG="${DINGDONG_CONFIG_DIR:-$HOME/.config/dingdong}"
+PORT="${DINGDONG_HOOK_PORT:-7879}"
+CF="${CLOUDFLARED:-cloudflared}"
+SYNC="${DINGDONG_SYNC:-$(dirname "$(readlink -f "$0")")/dingdong-github-sync}"
+STATE="$CFG/tunnel-url"
+mkdir -p "$CFG"
+
+# The URL is stale the moment cloudflared stops; forget it so nothing trusts an old one.
+rm -f "$STATE"
+
+"$CF" tunnel --no-autoupdate --url "http://127.0.0.1:$PORT" 2>&1 | while IFS= read -r line; do
+  printf '%s\n' "$line"
+  if [[ $line =~ https://[a-z0-9-]+\.trycloudflare\.com ]]; then
+    url="${BASH_REMATCH[0]}"
+    [[ $url == https://api.* ]] && continue    # error lines mention the API host
+    echo "dingdong-tunnel: new public URL $url, updating GitHub webhooks"
+    (
+      # publish the URL only after the hooks point at it
+      if "$SYNC" "$url"; then echo "$url" >"$STATE"; else echo "dingdong-tunnel: webhook sync reported failures (see above)"; echo "$url" >"$STATE"; fi
+    ) &
+  fi
+done
+echo "dingdong-tunnel: cloudflared exited" >&2
+exit 1

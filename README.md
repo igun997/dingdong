@@ -56,6 +56,22 @@ The two listeners are separate on purpose: expose only the hook port through you
 (cloudflared, smee, tailscale funnel, reverse proxy). The read API is unauthenticated and must
 stay on loopback.
 
+### Public URL for GitHub (Cloudflare tunnel, auto re-pointing)
+
+GitHub cannot reach `127.0.0.1`. `deploy/` has a supervisor that opens a Cloudflare quick tunnel to the
+webhook port and, whenever the tunnel gets a new `*.trycloudflare.com` URL (every restart), re-points
+all GitHub webhooks listed in `~/.config/dingdong/github-targets` (`repo`, `org`, `org-repos` lines):
+
+```sh
+install -m755 deploy/dingdong-tunnel deploy/dingdong-github-sync ~/.local/bin/
+cp deploy/*.service deploy/*.timer ~/.config/systemd/user/
+cp deploy/github-targets.example ~/.config/dingdong/github-targets   # edit it
+systemctl --user daemon-reload && systemctl --user enable --now dingdong-tunnel dingdong-github-sync.timer
+```
+
+Needs `cloudflared` and a logged-in `gh`. `AGENT_INSTALL.md` walks an AI agent through all of it,
+including choosing repos. Full details are in its phase 6.
+
 ### MCP
 
 ```sh

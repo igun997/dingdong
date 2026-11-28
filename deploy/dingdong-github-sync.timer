@@ -1,0 +1,9 @@
+[Unit]
+Description=dingdong: hourly webhook check (picks up new repos in org-repos targets)
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1h
+
+[Install]
+WantedBy=timers.target

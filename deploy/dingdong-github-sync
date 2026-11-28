@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# dingdong-github-sync [PUBLIC_BASE_URL]
+#
+# Makes every GitHub webhook listed in ~/.config/dingdong/github-targets point at
+# <PUBLIC_BASE_URL>/hook/github with the daemon's secret. Idempotent: it creates what is missing,
+# updates what points elsewhere, skips what is already right and removes duplicates of OUR hook
+# (any hook whose URL ends in /hook/github). Other webhooks are never touched.
+#
+# Without an argument it uses the URL the tunnel last published (~/.config/dingdong/tunnel-url).
+# Needs: gh (logged in, `repo` scope; `admin:org_hook` for `org` targets), curl.
+#
+# github-targets, one per line, '#' starts a comment:
+#   repo   owner/name        one repository (a bare owner/name works too)
+#   org    name              ONE organization webhook: covers every current and future repo
+#                            (needs org owner + `gh auth refresh -h github.com -s admin:org_hook`)
+#   org-repos name           a hook on each repo you administer in the org, re-expanded on every run
+#                            (works without the org scope, but one hook per repo)
+#
+# env: DINGDONG_CONFIG_DIR (~/.config/dingdong)  DINGDONG_GITHUB_EVENTS (space separated)
+#      FORCE=1 re-send even when the URL already matches (e.g. after changing the secret)
+set -uo pipefail
+
+CFG="${DINGDONG_CONFIG_DIR:-$HOME/.config/dingdong}"
+TARGETS="$CFG/github-targets"
+EVENTS="${DINGDONG_GITHUB_EVENTS:-push pull_request pull_request_review pull_request_review_comment issues issue_comment workflow_run release create delete}"
+JOBS=3
+
+die() { echo "dingdong-github-sync: $*" >&2; exit 2; }
+command -v gh >/dev/null || die "gh is not installed"
+command -v curl >/dev/null || die "curl is not installed"
+[ -f "$TARGETS" ] || die "no targets file: $TARGETS (see the header of this script)"
+
+BASE="${1:-}"
+[ -z "$BASE" ] && [ -f "$CFG/tunnel-url" ] && BASE="$(cat "$CFG/tunnel-url")"
+[ -n "$BASE" ] || die "no URL given and $CFG/tunnel-url does not exist"
+BASE="${BASE%/}"; BASE="${BASE%/hook}"
+URL="$BASE/hook/github"
+
+SECRET="$(grep -m1 '^DINGDONG_GITHUB_SECRET=' "$CFG/env" 2>/dev/null | cut -d= -f2-)"
+[ -n "$SECRET" ] || die "DINGDONG_GITHUB_SECRET missing in $CFG/env"
+
+# The tunnel needs a few seconds before its hostname resolves. Our daemon answers an unsigned
+# delivery with 401, so that code means "reached dingdongd".
+code=000
+for _ in $(seq 1 45); do
+  code="$(curl -s -o /dev/null -m 5 -w '%{http_code}' -X POST "$URL" || true)"
+  [ "$code" = 401 ] && break
+  sleep 2
+done
+[ "$code" = 401 ] || echo "warning: $URL answered $code instead of 401; updating hooks anyway" >&2
+
+FAILS="$(mktemp)"; trap 'rm -f "$FAILS"' EXIT
+CHANGED="$(mktemp)"; trap 'rm -f "$FAILS" "$CHANGED"' EXIT
+
+# gh_retry <gh args...>: GitHub throttles bursts of writes (secondary rate limit); wait and retry.
+gh_retry() {
+  local out try rc
+  for try in 1 2 3 4; do
+    out="$(gh "$@" 2>&1 </dev/null)"; rc=$?
+    if [ $rc -eq 0 ]; then printf '%s' "$out"; return 0; fi
+    if grep -qiE 'rate limit|abuse|secondary|retry' <<<"$out"; then sleep $((try * 25)); continue; fi
+    break
+  done
+  printf '%s' "$out"; return 1
+}
+
+# ensure_hook <api path: repos/o/r/hooks | orgs/o/hooks> <label>
+ensure_hook() {
+  local api="$1" label="$2" out id cur first="" extras=()
+  if ! out="$(gh_retry api --paginate "$api" --jq '.[] | select((.config.url // "") | test("/hook/github$")) | "\(.id) \(.config.url)"' 2>&1)"; then
+    echo "FAIL  $label: $(head -n1 <<<"$out")" | tee -a "$FAILS"; return
+  fi
+  while read -r id cur; do
+    [ -z "$id" ] && continue
+    if [ -z "$first" ]; then first="$id"; first_url="$cur"; else extras+=("$id"); fi
+  done <<<"$out"
+
+  local args=(-f "config[url]=$URL" -f "config[content_type]=json" -f "config[secret]=$SECRET" -F active=true)
+  local e; for e in $EVENTS; do args+=(-f "events[]=$e"); done
+
+  if [ -n "$first" ]; then
+    if [ "$first_url" = "$URL" ] && [ -z "${FORCE:-}" ]; then
+      echo "same  $label #$first"
+    elif out="$(gh_retry api -X PATCH "$api/$first" "${args[@]}" --silent)"; then
+      echo "set   $label #$first"; echo x >>"$CHANGED"
+    else
+      echo "FAIL  $label: $(head -n1 <<<"$out")" | tee -a "$FAILS"
+    fi
+    for id in "${extras[@]}"; do gh_retry api -X DELETE "$api/$id" --silent >/dev/null && echo "      $label removed duplicate #$id"; done
+  elif out="$(gh_retry api -X POST "$api" -f name=web "${args[@]}" --jq .id)"; then
+    echo "new   $label #$out"; echo x >>"$CHANGED"
+  else
+    echo "FAIL  $label: $(head -n1 <<<"$out")" | tee -a "$FAILS"
+  fi
+}
+
+running=0
+spawn() {
+  ensure_hook "$@" </dev/null &
+  sleep 0.3
+  if (( ++running >= JOBS )); then wait -n; ((running--)); fi
+}
+
+while read -r kind name _; do
+  case "$kind" in ''|'#'*) continue ;; esac
+  if [ -z "${name:-}" ]; then name="$kind"; kind=repo; fi
+  case "$kind" in
+    repo) spawn "repos/$name/hooks" "$name" ;;
+    org)  spawn "orgs/$name/hooks" "org:$name" ;;
+    org-repos)
+      if ! repos="$(gh repo list "$name" --limit 1000 --json nameWithOwner,isArchived,viewerPermission \
+            --jq '.[] | select(.isArchived|not) | select(.viewerPermission=="ADMIN") | .nameWithOwner' 2>&1)"; then
+        echo "FAIL  org-repos:$name: $(head -n1 <<<"$repos")" | tee -a "$FAILS"; continue
+      fi
+      while read -r r; do [ -n "$r" ] && spawn "repos/$r/hooks" "$r"; done <<<"$repos" ;;
+    *) echo "FAIL  unknown target kind '$kind' in $TARGETS" | tee -a "$FAILS" ;;
+  esac
+done <"$TARGETS"
+wait
+
+echo "target URL: $URL   changed: $(wc -l <"$CHANGED")   failed: $(wc -l <"$FAILS")"
+[ ! -s "$FAILS" ]
