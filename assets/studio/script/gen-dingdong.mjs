@@ -122,11 +122,18 @@ const controls = (extra = []) => ({
 
 const fadeOut = (op, len = 14) => A([[op - len - 2, 100, "inOut"], [op - 2, 0]]);
 
-function emit(n, slug, d, c) {
+// The island embeds these (crates/island/assets) so it builds without the studio folder.
+const ISLAND_ASSETS = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "crates", "island", "assets");
+
+function emit(n, slug, d, c, forIsland = true) {
   const dir = join(OUT, `scene-${n}`);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "lottie.json"), JSON.stringify(d));
   writeFileSync(join(dir, "controls.json"), JSON.stringify(c, null, 2) + "\n");
+  if (forIsland) {
+    mkdirSync(ISLAND_ASSETS, { recursive: true });
+    writeFileSync(join(ISLAND_ASSETS, `${slug}.json`), JSON.stringify(d));
+  }
   console.log(`scene-${n}  ${slug}  (${d.op} frames)`);
 }
 
@@ -338,4 +345,4 @@ function connecting() {
 emit(1, "new-event", newEvent(), controls([{ sid: "accent", label: "Ripple + badge color" }]));
 emit(2, "pipeline-success", success(), controls([{ sid: "accent", label: "Success color" }]));
 emit(3, "pipeline-failed", failed(), controls([{ sid: "accent", label: "Failure color" }]));
-emit(4, "connecting", connecting(), { controls: [{ sid: "bgColor", label: "Background color" }, { sid: "accent", label: "Dot color" }] });
+emit(4, "connecting", connecting(), { controls: [{ sid: "bgColor", label: "Background color" }, { sid: "accent", label: "Dot color" }] }, false);

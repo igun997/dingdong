@@ -18,6 +18,7 @@ GitHub / GitLab / Jira ──webhook──▶ dingdongd ──SSE──▶ dingd
 | `crates/core` | – | event model, provider normalizers, HMAC/token verification, SQLite store |
 | `crates/daemon` | `dingdongd` | webhook receiver, event store, read API + SSE stream |
 | `crates/mcp` | `dingdong-mcp` | MCP server over stdio: `list_events`, `unread_summary`, `mark_read` |
+| `crates/lottie` | – | minimal Lottie interpreter: one frame to transformed polylines |
 | `crates/island` | `dingdong-island` | the pill, built on [GPUI](https://gpui.rs) |
 
 ## Install with an AI agent
@@ -93,9 +94,15 @@ with the island's Lottie scenes in `public/projects/dingdong/`: `scene-1` new ev
 cd assets/studio && npm install && node script/gen-dingdong.mjs && npm run dev   # http://localhost:3030/dingdong/scene-1
 ```
 
-GPUI has no Lottie renderer, so the island itself still draws its motion with the spring in
-`crates/island/src/spring.rs`; the scenes are the design source for icons/sequences that get
-exported (SVG/PNG frames) or ported.
+The island plays three of them as event icons: the bell (`scene-1`) for ordinary events, tinted
+with the source color; the check (`scene-2`) for a successful GitHub workflow / GitLab pipeline;
+the X (`scene-3`) for a failed one. The generator also writes them to `crates/island/assets/`, where
+they are embedded in the binary.
+
+GPUI has no Lottie renderer, so `crates/lottie` is a small interpreter (shape layers, parenting,
+bezier-eased keyframes, slots, trim paths) that turns a frame into polylines, and the island paints
+them as GPUI paths. The icon plays once when the card opens and rests on its last pose; frames are
+only requested while it moves.
 
 ## Building
 

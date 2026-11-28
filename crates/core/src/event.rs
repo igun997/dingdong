@@ -51,3 +51,58 @@ pub struct Event {
     #[serde(default)]
     pub read: bool,
 }
+
+/// How the event should look: a build result gets its own icon, everything else a bell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Success,
+    Failure,
+    Info,
+}
+
+impl Event {
+    /// Only CI results carry an outcome (`workflow_run.*` on GitHub, `pipeline.*` on GitLab).
+    pub fn outcome(&self) -> Outcome {
+        match self.kind.split_once('.') {
+            Some(("workflow_run" | "pipeline", "success")) => Outcome::Success,
+            Some((
+                "workflow_run" | "pipeline",
+                "failure" | "failed" | "timed_out" | "startup_failure",
+            )) => Outcome::Failure,
+            _ => Outcome::Info,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with_kind(kind: &str) -> Event {
+        Event {
+            id: 0,
+            source: Source::Github,
+            kind: kind.into(),
+            title: String::new(),
+            body: None,
+            actor: None,
+            repo: None,
+            url: None,
+            ts_ms: 0,
+            read: false,
+        }
+    }
+
+    #[test]
+    fn only_ci_results_have_an_outcome() {
+        let o = |k: &str| with_kind(k).outcome();
+        assert_eq!(o("workflow_run.success"), Outcome::Success);
+        assert_eq!(o("pipeline.success"), Outcome::Success);
+        assert_eq!(o("workflow_run.failure"), Outcome::Failure);
+        assert_eq!(o("workflow_run.timed_out"), Outcome::Failure);
+        assert_eq!(o("pipeline.failed"), Outcome::Failure);
+        assert_eq!(o("workflow_run.cancelled"), Outcome::Info);
+        assert_eq!(o("issues.failed"), Outcome::Info);
+        assert_eq!(o("push"), Outcome::Info);
+    }
+}

@@ -12,11 +12,13 @@ path = "src/main.rs"
 
 [dependencies]
 dingdong-core.workspace = true
+dingdong-lottie = { path = "../lottie" }
 serde_json.workspace = true
 anyhow.workspace = true
 gpui = "0.2.2"
 ureq = "3"
 async-channel = "2"
+lyon = "1" # LineCap/LineJoin for stroke options (gpui re-exports only StrokeOptions)
 
 # X11 has no "place at" in GPUI 0.2.2 and some WMs (Muffin) recenter new windows.
 [target.'cfg(target_os = "linux")'.dependencies]

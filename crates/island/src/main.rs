@@ -1,4 +1,5 @@
 mod feed;
+mod icon;
 mod island;
 mod placement;
 mod spring;

@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/daemon", "crates/mcp", "crates/island"]
+members = ["crates/core", "crates/lottie", "crates/daemon", "crates/mcp", "crates/island"]
 # The island pulls in gpui (GPU/windowing system libs); keep it out of the fast loop.
-default-members = ["crates/core", "crates/daemon", "crates/mcp"]
+default-members = ["crates/core", "crates/lottie", "crates/daemon", "crates/mcp"]
 
 [workspace.package]
 version = "0.1.0"

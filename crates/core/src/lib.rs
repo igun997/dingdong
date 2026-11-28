@@ -6,7 +6,7 @@ pub mod normalize;
 pub mod store;
 pub mod verify;
 
-pub use event::{Event, Source};
+pub use event::{Event, Outcome, Source};
 pub use store::{ListQuery, Store};
 
 /// Default loopback address of the daemon's read API / SSE stream.

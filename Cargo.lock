@@ -1378,10 +1378,19 @@ dependencies = [
  "anyhow",
  "async-channel 2.5.0",
  "dingdong-core",
+ "dingdong-lottie",
  "gpui",
+ "lyon",
  "serde_json",
  "ureq",
  "x11rb",
+]
+
+[[package]]
+name = "dingdong-lottie"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

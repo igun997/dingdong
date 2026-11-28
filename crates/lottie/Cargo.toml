@@ -1,0 +1,10 @@
+[package]
+name = "dingdong-lottie"
+description = "Tiny Lottie (Bodymovin) interpreter: shape layers to transformed polylines, no GPU or UI dependency"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde_json.workspace = true

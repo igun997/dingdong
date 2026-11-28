@@ -8,6 +8,7 @@ use gpui::{
 
 use crate::{
     feed::{self, Msg},
+    icon::{self, Icons},
     spring::Spring,
 };
 
@@ -22,6 +23,9 @@ const EXP_RADIUS: f32 = 28.0;
 
 const SHOW_FOR: Duration = Duration::from_secs(6);
 const HOVER_LINGER: Duration = Duration::from_millis(1500);
+/// Lets the card spring open a little before the icon starts moving.
+const ICON_DELAY: Duration = Duration::from_millis(180);
+const ICON_SIZE: f32 = 56.0;
 
 pub struct Island {
     api: String,
@@ -34,6 +38,9 @@ pub struct Island {
     expand: Spring,
     last_frame: Option<Instant>,
     collapse_task: Option<Task<()>>,
+    icons: Icons,
+    /// When the icon animation starts (may be in the future); `None` = resting on its last frame.
+    icon_start: Option<Instant>,
     _feed: Task<()>,
 }
 
@@ -45,11 +52,11 @@ fn source_color(s: Source) -> u32 {
     }
 }
 
-fn source_tag(s: Source) -> &'static str {
+fn source_label(s: Source) -> &'static str {
     match s {
-        Source::Github => "GH",
-        Source::Gitlab => "GL",
-        Source::Jira => "JR",
+        Source::Github => "GitHub",
+        Source::Gitlab => "GitLab",
+        Source::Jira => "Jira",
     }
 }
 
@@ -72,6 +79,8 @@ impl Island {
             expand: Spring::new(0.0, 360.0, 0.62),
             last_frame: None,
             collapse_task: None,
+            icons: Icons::load(),
+            icon_start: None,
             _feed: feed_task,
         }
     }
@@ -86,13 +95,21 @@ impl Island {
             Msg::New(ev) => {
                 self.unread += 1;
                 self.current = Some(ev);
+                self.restart_icon();
                 self.set_expanded(true, cx);
                 self.schedule_collapse(SHOW_FOR, cx);
             }
         }
     }
 
+    fn restart_icon(&mut self) {
+        self.icon_start = Some(Instant::now() + ICON_DELAY);
+    }
+
     fn set_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
+        if expanded && !self.expanded {
+            self.restart_icon();
+        }
         self.expanded = expanded;
         self.retarget(cx);
     }
@@ -180,6 +197,29 @@ impl Render for Island {
             return root;
         }
 
+        // Current frame of the event's icon animation; keep frames coming until it rests.
+        let icon_ops = self.current.as_ref().map(|ev| {
+            let outcome = ev.outcome();
+            let hold = self.icons.hold_frame(outcome);
+            let frame = match self.icon_start {
+                Some(start) => {
+                    let f = Instant::now()
+                        .saturating_duration_since(start)
+                        .as_secs_f32()
+                        * self.icons.fps(outcome);
+                    if f >= hold {
+                        self.icon_start = None;
+                        hold
+                    } else {
+                        window.request_animation_frame();
+                        f
+                    }
+                }
+                None => hold,
+            };
+            self.icons.ops(outcome, ev.source, frame)
+        });
+
         let base_w = IDLE_W * show;
         let base_h = IDLE_H * show;
         let w = (base_w + (EXP_W - base_w) * e).max(0.0);
@@ -218,7 +258,7 @@ impl Render for Island {
                     .child(count),
             );
 
-        let card = self.current.as_ref().map(|ev| {
+        let card = self.current.as_ref().zip(icon_ops).map(|(ev, ops)| {
             let meta = [ev.repo.as_deref(), ev.actor.as_deref()]
                 .into_iter()
                 .flatten()
@@ -230,25 +270,12 @@ impl Render for Island {
                 .left_0()
                 .w(px(EXP_W))
                 .h(px(EXP_H))
-                .px(px(18.0))
+                .px(px(14.0))
                 .flex()
                 .items_center()
-                .gap(px(12.0))
+                .gap(px(10.0))
                 .opacity(card_opacity)
-                .child(
-                    div()
-                        .flex_none()
-                        .size(px(36.0))
-                        .rounded_full()
-                        .bg(rgb(source_color(ev.source)))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(0x000000))
-                        .child(source_tag(ev.source)),
-                )
+                .child(icon::element(ops, ICON_SIZE))
                 .child(
                     div()
                         .flex_1()
@@ -273,10 +300,17 @@ impl Render for Island {
                         }))
                         .child(
                             div()
-                                .truncate()
+                                .flex()
+                                .gap(px(6.0))
                                 .text_size(px(11.0))
-                                .text_color(rgb(0x8E8E93))
-                                .child(meta),
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(source_color(ev.source)))
+                                        .child(source_label(ev.source)),
+                                )
+                                .child(div().truncate().text_color(rgb(0x8E8E93)).child(meta)),
                         ),
                 )
         });

@@ -51,4 +51,4 @@ jobs:
         with:
           node-version: 22
       - run: node assets/studio/script/gen-dingdong.mjs
-      - run: git diff --exit-code -- assets/studio/public/projects/dingdong
+      - run: git diff --exit-code -- assets/studio/public/projects/dingdong crates/island/assets
