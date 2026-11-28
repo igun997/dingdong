@@ -36,10 +36,11 @@ command -v git cargo rustc gh openssl systemctl cloudflared tailscale claude cod
 
 - Missing `git`/`openssl`: install with the system package manager (ask first).
 - Missing Rust: install via `rustup` (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y`). Need a recent stable toolchain (edition 2024; the project is built with 1.96).
-- Building needs only a C compiler (`build-essential` / `gcc`): GPUI loads X11, Wayland, xkbcommon,
-  Vulkan and fontconfig at runtime. A normal Linux desktop already has them; if the island fails to
-  start, check `ldd`/stderr for a missing `libxkbcommon`, `libvulkan` (or a Mesa Vulkan/GL driver) or
-  `libfontconfig` and install that package (ask first).
+- Linux build needs a C compiler plus the X11/xkbcommon link libraries. On Debian/Ubuntu:
+  `sudo apt-get install -y build-essential pkg-config libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev`
+  (dnf: `gcc libxcb-devel libxkbcommon-devel libxkbcommon-x11-devel`; pacman: `base-devel libxcb libxkbcommon libxkbcommon-x11`).
+  Ask before running sudo. At runtime GPUI also loads Vulkan/Mesa and fontconfig, which any desktop
+  has; if the island fails to start, read its stderr for the missing library.
 - Tell the user which of these you found and what you will install.
 
 ## 2. Build and install

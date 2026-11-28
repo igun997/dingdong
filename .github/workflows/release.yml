@@ -43,6 +43,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.target }}
+      - name: system libraries the island links against
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
       - name: build
         shell: bash
         run: cargo build --release --locked --target ${{ matrix.target }} ${{ matrix.pkgs }}
