@@ -1,0 +1,14 @@
+[Unit]
+Description=dingdong island (notification island + rocket pet)
+After=graphical-session.target dingdongd.service
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/dingdong-island
+# a backtrace in the journal if it ever panics, and a restart when it does
+Environment=RUST_BACKTRACE=1
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

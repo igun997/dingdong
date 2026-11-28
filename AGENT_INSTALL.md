@@ -81,7 +81,7 @@ Do not overwrite an existing file (the secrets are already registered with provi
 ## 4. Run as services (Linux, systemd user)
 
 ```sh
-mkdir -p ~/.config/systemd/user ~/.config/autostart
+mkdir -p ~/.config/systemd/user
 cat > ~/.config/systemd/user/dingdongd.service <<'EOF'
 [Unit]
 Description=dingdong daemon (webhooks -> events)
@@ -96,17 +96,15 @@ RestartSec=2
 [Install]
 WantedBy=default.target
 EOF
-cat > ~/.config/autostart/dingdong-island.desktop <<'EOF'
-[Desktop Entry]
-Type=Application
-Name=dingdong island
-Exec=%h/.local/bin/dingdong-island
-X-GNOME-Autostart-enabled=true
-EOF
-sed -i "s|%h|$HOME|g" ~/.config/autostart/dingdong-island.desktop
-systemctl --user daemon-reload && systemctl --user enable --now dingdongd
-(setsid ~/.local/bin/dingdong-island >/dev/null 2>&1 &)   # start the island now
+# the island: a user service tied to the graphical session, restarted if it ever crashes
+cp ~/.local/share/dingdong-src/deploy/dingdong-island.service ~/.config/systemd/user/   # or the deploy/ folder of the release archive
+rm -f ~/.config/autostart/dingdong-island.desktop      # an older install used this; two copies would fight
+systemctl --user daemon-reload && systemctl --user enable --now dingdongd dingdong-island
 ```
+
+If the island ever dies, the journal has the reason (it logs a backtrace):
+`journalctl --user -u dingdong-island -n 50`. Without a systemd user session, fall back to
+`(setsid ~/.local/bin/dingdong-island >/dev/null 2>&1 &)` and an autostart entry of the desktop's own.
 
 Without systemd: run `set -a; . ~/.config/dingdong/env; set +a; dingdongd &` and tell the user it will not survive reboot.
 
